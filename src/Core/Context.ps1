@@ -43,6 +43,7 @@ function New-WUTContext {
         [hashtable]$Providers = $null
     )
 
+    $isDefaultProviders = ($null -eq $Providers -and $null -eq $script:WUTCustomProviders)
     if ($null -eq $Providers) {
         $Providers = Get-WUTProviders
     }
@@ -68,7 +69,7 @@ function New-WUTContext {
 
     $ctx = [PSCustomObject]@{
         ToolName             = 'WU-T (Windows Update Troubleshooter)'
-        ToolVersion          = '1.0.0'
+        ToolVersion          = '1.1.0'
         RunId                = $runId
         StartedAtUtc         = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         CompletedAtUtc       = ''
@@ -79,6 +80,7 @@ function New-WUTContext {
         LanguageMode         = $langMode
         OSInfo               = $osInfo
         Providers            = $Providers
+        IsDefaultProviders   = $isDefaultProviders
         Baseline             = $baseline
         Options              = [PSCustomObject]@{
             Deep               = [bool]($Options['Deep'])
@@ -93,6 +95,8 @@ function New-WUTContext {
             RemediationIds     = if ($Options.ContainsKey('RemediationIds') -and $null -ne $Options['RemediationIds']) { @($Options['RemediationIds']) } else { @() }
             Interactive        = [bool]($Options['Interactive'])
             ConsoleOnly        = [bool]($Options['ConsoleOnly'])
+            Quiet              = [bool]($Options['Quiet'])
+            NoParallel         = [bool]($Options['NoParallel'])
             ExportBundle       = [bool]($Options['ExportBundle'])
             Redact             = [bool]($Options['Redact'])
             ConfigPath         = $configPath
@@ -107,6 +111,8 @@ function New-WUTContext {
         StorageState         = $null
         LogsState            = $null
         NetworkEscalation    = $null
+        ABSummary            = @()
+        CachedHotFixes       = $null
         Checks               = New-Object System.Collections.Generic.List[object]
         EndpointResults      = New-Object System.Collections.Generic.List[object]
         RootCauses           = New-Object System.Collections.Generic.List[object]
@@ -246,4 +252,12 @@ function Add-WUTEndpointResult {
         [Parameter(Mandatory = $true)][object]$Result
     )
     $Context.EndpointResults.Add($Result)
+}
+
+function Get-WUTHotFixesCached {
+    param([Parameter(Mandatory = $true)][object]$Context)
+    if ($null -eq $Context.CachedHotFixes) {
+        $Context.CachedHotFixes = @(& $Context.Providers.GetHotFixes)
+    }
+    return @($Context.CachedHotFixes)
 }

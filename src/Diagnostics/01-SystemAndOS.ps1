@@ -135,7 +135,7 @@ function Invoke-WUTDiagSystemAndOS {
 
     # Check 4: Server 2012 R2 SHA-2 Code Signing prerequisites (KB4474419 / KB4490628)
     if ($state.IsServer2012R2) {
-        $hotfixes = @(& $p.GetHotFixes)
+        $hotfixes = @(Get-WUTHotFixesCached -Context $Context)
         $ids = @($hotfixes | ForEach-Object { ([string]$_.HotFixID).ToUpperInvariant() })
         $state.Sha2Kb4474419 = ($ids -contains 'KB4474419')
         $state.Sha2Kb4490628 = ($ids -contains 'KB4490628')

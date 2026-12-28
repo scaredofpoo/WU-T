@@ -40,6 +40,12 @@ Copy the single portable script `dist/Invoke-WUTroubleshooter.ps1` to your targe
 # Compare server against a company baseline JSON & anonymize report before sharing
 .\Invoke-WUTroubleshooter.ps1 -ConfigPath .\baseline.json -Redact -ExportBundle
 
+# Silent RMM / CI mode (writes JSON/HTML/brief and returns exit code without console noise)
+.\Invoke-WUTroubleshooter.ps1 -Quiet -OutputPath C:\Temp\WU-T_Out
+
+# Force sequential endpoint probes (e.g., strict EDR or debugging)
+.\Invoke-WUTroubleshooter.ps1 -NoParallel
+
 # Preview remediation safely (zero system changes)
 .\Invoke-WUTroubleshooter.ps1 -Remediate -WhatIf
 

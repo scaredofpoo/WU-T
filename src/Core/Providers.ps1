@@ -204,6 +204,35 @@ function Test-WUTKnownSslInspectionIssuer {
     return [PSCustomObject]@{ IsInspection = $true; Vendor = 'Unknown / Internal Enterprise CA' }
 }
 
+function Read-WUTHttpHeaderBlock {
+    param(
+        [Parameter(Mandatory = $true)][System.IO.Stream]$Stream,
+        [int]$MaxBytes = 16384
+    )
+
+    $ms = New-Object System.IO.MemoryStream
+    $buf = New-Object byte[] 2048
+    $headerText = ''
+    try {
+        while ($ms.Length -lt $MaxBytes) {
+            $toRead = [Math]::Min($buf.Length, ($MaxBytes - [int]$ms.Length))
+            $n = $Stream.Read($buf, 0, $toRead)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $current = [System.Text.Encoding]::ASCII.GetString($ms.GetBuffer(), 0, [int]$ms.Length)
+            $idx = $current.IndexOf("`r`n`r`n")
+            if ($idx -ge 0) {
+                $headerText = $current.Substring(0, $idx)
+                break
+            }
+            $headerText = $current
+        }
+    } finally {
+        $ms.Dispose()
+    }
+    return $headerText
+}
+
 function Invoke-WUTRawEndpointProbe {
     param(
         [string]$Profile,
@@ -293,17 +322,15 @@ function Invoke-WUTRawEndpointProbe {
 
         # If proxying HTTPS, send HTTP CONNECT tunnel request first
         if ($useProxy -and $isHttps) {
-            $connectReq = "CONNECT ${targetHost}:${targetPort} HTTP/1.1`r`nHost: ${targetHost}:${targetPort}`r`nUser-Agent: WU-T/1.0`r`n`r`n"
+            $connectReq = "CONNECT ${targetHost}:${targetPort} HTTP/1.1`r`nHost: ${targetHost}:${targetPort}`r`nUser-Agent: WU-T/1.1`r`n`r`n"
             $connectBytes = [System.Text.Encoding]::ASCII.GetBytes($connectReq)
             $stream.Write($connectBytes, 0, $connectBytes.Length)
             $stream.Flush()
 
-            $respBuf = New-Object byte[] 8192
-            $read = $stream.Read($respBuf, 0, $respBuf.Length)
-            if ($read -le 0) {
+            $respText = Read-WUTHttpHeaderBlock -Stream $stream -MaxBytes 16384
+            if ([string]::IsNullOrEmpty($respText)) {
                 throw 'Proxy closed connection during HTTP CONNECT.'
             }
-            $respText = [System.Text.Encoding]::ASCII.GetString($respBuf, 0, $read)
             $lines = $respText -split "`r`n"
             if ($lines.Count -gt 0 -and $lines[0] -match '^HTTP/\d\.\d\s+(\d{3})\s*(.*)$') {
                 $httpStatus = [int]$Matches[1]
@@ -345,42 +372,58 @@ function Invoke-WUTRawEndpointProbe {
 
         $activeStream = $stream
 
-        # Step 3: TLS Handshake + Certificate inspection for HTTPS
+        # Step 3: TLS Handshake + Certificate inspection for HTTPS (thread-safe local closure state)
         if ($isHttps) {
-            $script:WUTTempSslErrors = [System.Net.Security.SslPolicyErrors]::None
-            $script:WUTTempCert = $null
-            $certCallback = [System.Net.Security.RemoteCertificateValidationCallback]{
+            $tlsState = @{
+                Errors = [System.Net.Security.SslPolicyErrors]::None
+                Cert   = $null
+            }
+            $certCallback = ([System.Net.Security.RemoteCertificateValidationCallback]{
                 param($sender, $certificate, $chain, $sslPolicyErrors)
-                $script:WUTTempSslErrors = $sslPolicyErrors
+                $tlsState.Errors = $sslPolicyErrors
                 if ($null -ne $certificate) {
-                    $script:WUTTempCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certificate)
+                    $tlsState.Cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certificate)
                 }
                 return $true
-            }
+            }).GetNewClosure()
             $sslStream = New-Object System.Net.Security.SslStream($stream, $false, $certCallback)
             $protocols = [System.Security.Authentication.SslProtocols]::Tls12
+            $hasTls13 = $false
             try {
                 $protocols = $protocols -bor [System.Security.Authentication.SslProtocols]::Tls13
+                $hasTls13 = $true
             } catch {
                 # TLS 1.3 enum value unavailable on older .NET 4.x
             }
-            $sslStream.AuthenticateAsClient($targetHost, $null, $protocols, $false)
+            try {
+                $sslStream.AuthenticateAsClient($targetHost, $null, $protocols, $false)
+            } catch {
+                if ($hasTls13) {
+                    # Retry with TLS 1.2 only for older .NET/OS stacks that reject Tls13 flag at handshake time
+                    $sslStream.AuthenticateAsClient($targetHost, $null, [System.Security.Authentication.SslProtocols]::Tls12, $false)
+                } else {
+                    throw
+                }
+            }
             $tlsProtocol = [string]$sslStream.SslProtocol
-            $certValid = ($script:WUTTempSslErrors -eq [System.Net.Security.SslPolicyErrors]::None)
-            if ($null -ne $script:WUTTempCert) {
-                $certSubject = [string]$script:WUTTempCert.Subject
-                $certIssuer = [string]$script:WUTTempCert.Issuer
-                $certThumbprint = [string]$script:WUTTempCert.Thumbprint
-                $certNotAfter = $script:WUTTempCert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-                $insp = Test-WUTKnownSslInspectionIssuer -Issuer $certIssuer -ExpectedCorporateCA $ExpectedCorporateCA
-                $sslInspection = $insp.IsInspection
-                $sslVendor = $insp.Vendor
-                if (-not $certValid -and $script:WUTTempSslErrors.ToString() -match 'RemoteCertificateChainErrors') {
+            $certValid = ($tlsState.Errors -eq [System.Net.Security.SslPolicyErrors]::None)
+            if ($null -ne $tlsState.Cert) {
+                $certSubject = [string]$tlsState.Cert.Subject
+                $certIssuer = [string]$tlsState.Cert.Issuer
+                $certThumbprint = [string]$tlsState.Cert.Thumbprint
+                $certNotAfter = $tlsState.Cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                # Internal HTTPS WSUS legitimately uses a corporate enterprise CA — do not flag as MITM
+                if ($EndpointName -notlike 'WSUS*') {
+                    $insp = Test-WUTKnownSslInspectionIssuer -Issuer $certIssuer -ExpectedCorporateCA $ExpectedCorporateCA
+                    $sslInspection = $insp.IsInspection
+                    $sslVendor = $insp.Vendor
+                }
+                if (-not $certValid -and $tlsState.Errors.ToString() -match 'RemoteCertificateChainErrors') {
                     $rootCaTrusted = $false
                 }
             }
             if (-not $certValid) {
-                $errorDetail = "TLS certificate validation errors: $($script:WUTTempSslErrors)"
+                $errorDetail = "TLS certificate validation errors: $($tlsState.Errors)"
             }
             $activeStream = $sslStream
         }
@@ -392,7 +435,7 @@ function Invoke-WUTRawEndpointProbe {
         $reqLines = @(
             "$method $requestTarget HTTP/1.1",
             "Host: $($uri.Authority)",
-            "User-Agent: Windows-Update-Agent/10.0 WU-T/1.0",
+            "User-Agent: Windows-Update-Agent/10.0 WU-T/1.1",
             "Connection: close"
         )
         if ($CheckRange) {
@@ -403,11 +446,8 @@ function Invoke-WUTRawEndpointProbe {
         $activeStream.Write($reqBytes, 0, $reqBytes.Length)
         $activeStream.Flush()
 
-        $httpBuf = New-Object byte[] 8192
-        $bytesRead = $activeStream.Read($httpBuf, 0, $httpBuf.Length)
-        if ($bytesRead -gt 0) {
-            $rawResp = [System.Text.Encoding]::ASCII.GetString($httpBuf, 0, $bytesRead)
-            $headerBlock = ($rawResp -split "`r`n`r`n", 2)[0]
+        $headerBlock = Read-WUTHttpHeaderBlock -Stream $activeStream -MaxBytes 16384
+        if (-not [string]::IsNullOrEmpty($headerBlock)) {
             $hLines = $headerBlock -split "`r`n"
             if ($hLines.Count -gt 0 -and $hLines[0] -match '^HTTP/\d\.\d\s+(\d{3})\s*(.*)$') {
                 $httpStatus = [int]$Matches[1]
@@ -651,19 +691,61 @@ function Get-WUTDefaultProviders {
                 $wmi = Get-WmiObject -Class Win32_Service -Filter "Name='$Name'" -ErrorAction SilentlyContinue
             }
             $sddl = ''
-            try {
-                $sd = Invoke-WUTProcessWithTimeout -FilePath 'sc.exe' -Arguments "sdshow $Name" -TimeoutSeconds 5
-                if ($sd.ExitCode -eq 0) { $sddl = $sd.StdOut.Trim() }
-            } catch {}
-            return [PSCustomObject]@{
-                Name      = [string]$svc.Name
-                DisplayName = [string]$svc.DisplayName
-                Status    = [string]$svc.Status
-                StartType = if ($wmi -and $wmi.StartMode) { [string]$wmi.StartMode } else { [string]$svc.StartType }
-                StartName = if ($wmi) { [string]$wmi.StartName } else { '' }
-                PathName  = if ($wmi) { [string]$wmi.PathName } else { '' }
-                Sddl      = $sddl
+            if ($Name -in @('wuauserv', 'bits')) {
+                try {
+                    $sd = Invoke-WUTProcessWithTimeout -FilePath 'sc.exe' -Arguments "sdshow $Name" -TimeoutSeconds 5
+                    if ($sd.ExitCode -eq 0) { $sddl = $sd.StdOut.Trim() }
+                } catch {}
             }
+            return [PSCustomObject]@{
+                Name        = [string]$svc.Name
+                DisplayName = [string]$svc.DisplayName
+                Status      = [string]$svc.Status
+                StartType   = if ($wmi -and $wmi.StartMode) { [string]$wmi.StartMode } else { [string]$svc.StartType }
+                StartName   = if ($wmi) { [string]$wmi.StartName } else { '' }
+                PathName    = if ($wmi) { [string]$wmi.PathName } else { '' }
+                Sddl        = $sddl
+            }
+        }
+
+        GetServicesInfo = {
+            param([string[]]$Names)
+            if (-not $isWin) { return @{} }
+            $result = @{}
+            if ($null -eq $Names -or $Names.Count -eq 0) { return $result }
+            $filter = (@($Names | ForEach-Object { "Name='$_'" })) -join ' OR '
+            $wmiMap = @{}
+            try {
+                $allWmi = Get-CimInstance -ClassName Win32_Service -Filter $filter -ErrorAction Stop
+                foreach ($w in $allWmi) { $wmiMap[([string]$w.Name).ToLowerInvariant()] = $w }
+            } catch {
+                try {
+                    $allWmi = Get-WmiObject -Class Win32_Service -Filter $filter -ErrorAction SilentlyContinue
+                    foreach ($w in $allWmi) { $wmiMap[([string]$w.Name).ToLowerInvariant()] = $w }
+                } catch {}
+            }
+            foreach ($n in $Names) {
+                $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+                if ($null -eq $svc) { continue }
+                $wmi = $wmiMap[$n.ToLowerInvariant()]
+                $sddl = ''
+                if ($n -in @('wuauserv', 'bits')) {
+                    try {
+                        $sd = Invoke-WUTProcessWithTimeout -FilePath 'sc.exe' -Arguments "sdshow $n" -TimeoutSeconds 5
+                        if ($sd.ExitCode -eq 0) { $sddl = $sd.StdOut.Trim() }
+                    } catch {}
+                }
+                $result[$n] = [PSCustomObject]@{
+                    Name        = [string]$svc.Name
+                    DisplayName = [string]$svc.DisplayName
+                    Status      = [string]$svc.Status
+                    StartType   = if ($wmi -and $wmi.StartMode) { [string]$wmi.StartMode } else { [string]$svc.StartType }
+                    StartName   = if ($wmi) { [string]$wmi.StartName } else { '' }
+                    PathName    = if ($wmi) { [string]$wmi.PathName } else { '' }
+                    Sddl        = $sddl
+                }
+            }
+            return $result
         }
 
         GetDiskSpace = {
@@ -690,16 +772,36 @@ function Get-WUTDefaultProviders {
         GetWinREInfo = {
             if (-not $isWin) { return $null }
             try {
-                $vols = Get-CimInstance -ClassName Win32_Volume -Filter 'DriveType=3' -ErrorAction Stop
+                $vols = @(Get-CimInstance -ClassName Win32_Volume -Filter 'DriveType=3' -ErrorAction Stop)
+                $efiVol = $null
+                $candidates = @()
                 foreach ($v in $vols) {
-                    $isRecovery = ($v.Label -match '(?i)Recovery|System Reserved|EFI') -or ([string]::IsNullOrEmpty($v.DriveLetter) -and $v.Capacity -gt 0 -and $v.Capacity -lt 2GB)
-                    if ($isRecovery) {
-                        return [PSCustomObject]@{
-                            Label     = if ($v.Label) { [string]$v.Label } else { 'Recovery/System Partition' }
-                            SizeMB    = [math]::Round($v.Capacity / 1MB, 1)
-                            FreeMB    = [math]::Round($v.FreeSpace / 1MB, 1)
-                            DriveLetter = [string]$v.DriveLetter
-                        }
+                    $fs = ([string]$v.FileSystem).ToUpperInvariant()
+                    $lbl = [string]$v.Label
+                    $noDrive = [string]::IsNullOrEmpty($v.DriveLetter)
+                    if ($fs -eq 'FAT32' -and $noDrive -and $v.Capacity -gt 0 -and $v.Capacity -le 512MB) {
+                        # EFI System Partition is normally FAT32 (~100 MB) and intentionally has <100 MB free
+                        $efiVol = $v
+                        continue
+                    }
+                    $isWinRe = ($lbl -match '(?i)WinRE|Recovery|Windows RE') -or ($noDrive -and $fs -eq 'NTFS' -and $v.Capacity -gt 0 -and $v.Capacity -lt 4GB)
+                    if ($isWinRe) {
+                        $candidates += $v
+                    }
+                }
+                if ($candidates.Count -gt 0) {
+                    # Prefer explicitly labeled Recovery volume, otherwise largest NTFS hidden recovery volume
+                    $picked = $candidates | Where-Object { [string]$_.Label -match '(?i)WinRE|Recovery|Windows RE' } | Select-Object -First 1
+                    if ($null -eq $picked) {
+                        $picked = $candidates | Sort-Object Capacity -Descending | Select-Object -First 1
+                    }
+                    return [PSCustomObject]@{
+                        Label       = if ($picked.Label) { [string]$picked.Label } else { 'Recovery/WinRE Partition' }
+                        FileSystem  = [string]$picked.FileSystem
+                        SizeMB      = [math]::Round($picked.Capacity / 1MB, 1)
+                        FreeMB      = [math]::Round($picked.FreeSpace / 1MB, 1)
+                        DriveLetter = [string]$picked.DriveLetter
+                        EfiFreeMB   = if ($efiVol) { [math]::Round($efiVol.FreeSpace / 1MB, 1) } else { $null }
                     }
                 }
             } catch {}
@@ -709,7 +811,8 @@ function Get-WUTDefaultProviders {
         GetHotFixes = {
             if (-not $isWin) { return @() }
             try {
-                return @(Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 25 | ForEach-Object {
+                # Return ALL installed hotfixes (never truncate — 2012 R2 SHA-2 KBs from 2019 must remain visible!)
+                return @(Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | ForEach-Object {
                     [PSCustomObject]@{
                         HotFixID    = [string]$_.HotFixID
                         Description = [string]$_.Description
@@ -762,6 +865,47 @@ function Get-WUTDefaultProviders {
                 BypassList  = $parsed.BypassList
                 AutoConfig  = Invoke-WUTSanitizeProxyUrl -Value $parsed.AutoConfig
                 AutoDetect  = $parsed.AutoDetect
+            }
+        }
+
+        GetPacContent = {
+            param([string]$Url, [int]$TimeoutSeconds = 8, [int]$MaxBytes = 262144)
+            $resp = $null
+            $rStream = $null
+            $ms = $null
+            try {
+                $req = [System.Net.HttpWebRequest]::Create($Url)
+                $req.Method = 'GET'
+                $req.Timeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+                $req.ReadWriteTimeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+                $req.Proxy = $null
+                $req.AllowAutoRedirect = $true
+                $req.UserAgent = 'WU-T/1.1'
+                $resp = $req.GetResponse()
+                $code = [int]$resp.StatusCode
+                $rStream = $resp.GetResponseStream()
+                $ms = New-Object System.IO.MemoryStream
+                $buf = New-Object byte[] 4096
+                while ($ms.Length -lt $MaxBytes) {
+                    $take = [Math]::Min($buf.Length, ($MaxBytes - [int]$ms.Length))
+                    $n = $rStream.Read($buf, 0, $take)
+                    if ($n -le 0) { break }
+                    $ms.Write($buf, 0, $n)
+                }
+                $body = [System.Text.Encoding]::UTF8.GetString($ms.GetBuffer(), 0, [int]$ms.Length)
+                return [PSCustomObject]@{ Reachable = ($code -ge 200 -and $code -lt 400); HttpStatus = $code; Body = $body; Error = '' }
+            } catch [System.Net.WebException] {
+                $code = 0
+                if ($_.Exception.Response) {
+                    try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+                }
+                return [PSCustomObject]@{ Reachable = $false; HttpStatus = $code; Body = ''; Error = $_.Exception.Message }
+            } catch {
+                return [PSCustomObject]@{ Reachable = $false; HttpStatus = 0; Body = ''; Error = $_.Exception.Message }
+            } finally {
+                if ($null -ne $ms) { try { $ms.Dispose() } catch {} }
+                if ($null -ne $rStream) { try { $rStream.Dispose() } catch {} }
+                if ($null -ne $resp) { try { $resp.Close() } catch {} }
             }
         }
 
@@ -833,14 +977,28 @@ function Get-WUTDefaultProviders {
 
         GetDirectorySize = {
             param([string]$Path)
-            if (-not (Test-Path -LiteralPath $Path)) { return 0 }
+            if (-not (Test-Path -LiteralPath $Path)) { return [int64]0 }
+            [int64]$total = 0
+            $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
             try {
-                $measure = Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum
-                if ($null -eq $measure -or $null -eq $measure.Sum) { return 0 }
-                return [int64]$measure.Sum
+                $stack.Push((New-Object System.IO.DirectoryInfo($Path)))
+                while ($stack.Count -gt 0) {
+                    $dir = $stack.Pop()
+                    try {
+                        foreach ($fi in $dir.EnumerateFiles()) {
+                            $total += $fi.Length
+                        }
+                    } catch {}
+                    try {
+                        foreach ($sub in $dir.EnumerateDirectories()) {
+                            $stack.Push($sub)
+                        }
+                    } catch {}
+                }
             } catch {
-                return 0
+                return [int64]0
             }
+            return $total
         }
 
         ResolveDns = {
@@ -953,14 +1111,44 @@ function Get-WUTDefaultProviders {
                 $cfgObj = @{ Endpoints = $Endpoints; ProxyServer = $ProxyServer; BypassList = $BypassList }
                 ($cfgObj | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $cfgPath -Encoding UTF8
 
-                # Minimal self-contained probe executed as NT AUTHORITY\SYSTEM
+                # Minimal self-contained probe executed as NT AUTHORITY\SYSTEM honoring WinHTTP proxy + bypass list
                 $probeCode = @"
 `$ErrorActionPreference = 'Continue'
+function Resolve-ProbeProxy {
+    param([string]`$Url, [string]`$ProxyServer, [string]`$BypassList)
+    if ([string]::IsNullOrEmpty(`$ProxyServer)) { return '' }
+    `$uri = New-Object System.Uri(`$Url)
+    if (-not [string]::IsNullOrEmpty(`$BypassList)) {
+        `$hn = `$uri.Host.ToLowerInvariant()
+        foreach (`$rawEntry in (`$BypassList -split '[;,\s]+')) {
+            `$e = `$rawEntry.Trim().ToLowerInvariant()
+            if ([string]::IsNullOrEmpty(`$e)) { continue }
+            if (`$e -eq '<local>' -and (`$hn -notmatch '\.')) { return '' }
+            if (`$e -eq '*') { return '' }
+            `$eh = (`$e -replace '^https?://', '') -replace ':\d+$', ''
+            `$wc = '^' + [regex]::Escape(`$eh).Replace('\*', '.*') + '$'
+            if (`$hn -match `$wc) { return '' }
+            if (`$eh.StartsWith('.') -and `$hn.EndsWith(`$eh)) { return '' }
+        }
+    }
+    `$sel = `$ProxyServer.Trim()
+    if (`$sel -match '=') {
+        `$m = @{}
+        foreach (`$pt in (`$sel -split ';')) {
+            if (`$pt -match '^\s*([^=]+)=(.+)$') { `$m[`$Matches[1].Trim().ToLowerInvariant()] = `$Matches[2].Trim() }
+        }
+        `$sc = `$uri.Scheme.ToLowerInvariant()
+        if (`$m.ContainsKey(`$sc)) { `$sel = `$m[`$sc] } elseif (`$m.ContainsKey('http')) { `$sel = `$m['http'] } else { return '' }
+    }
+    if (`$sel -notmatch '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { `$sel = 'http://' + `$sel }
+    return `$sel
+}
 `$cfg = Get-Content -LiteralPath '$cfgPath' -Raw -Encoding UTF8 | ConvertFrom-Json
 `$results = @()
 foreach (`$ep in `$cfg.Endpoints) {
     `$status = 'Pass'
     `$httpCode = 0
+    `$rangeSupported = `$null
     `$err = ''
     `$proxyAuth = `$false
     `$sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -969,9 +1157,18 @@ foreach (`$ep in `$cfg.Endpoints) {
         `$req.Method = if (`$ep.CheckRange) { 'GET' } else { 'HEAD' }
         if (`$ep.CheckRange) { `$req.AddRange(0, 1023) }
         `$req.Timeout = 10000
-        `$req.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        `$effProxy = Resolve-ProbeProxy -Url `$ep.Url -ProxyServer ([string]`$cfg.ProxyServer) -BypassList ([string]`$cfg.BypassList)
+        if (-not [string]::IsNullOrEmpty(`$effProxy)) {
+            `$req.Proxy = New-Object System.Net.WebProxy(`$effProxy)
+        } else {
+            `$req.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        }
         `$resp = `$req.GetResponse()
         `$httpCode = [int]`$resp.StatusCode
+        if (`$ep.CheckRange) {
+            if (`$httpCode -eq 206) { `$rangeSupported = `$true }
+            elseif (`$httpCode -eq 200) { `$rangeSupported = `$false; `$status = 'Fail' }
+        }
         `$resp.Close()
     } catch [System.Net.WebException] {
         if (`$_.Exception.Response) {
@@ -992,6 +1189,7 @@ foreach (`$ep in `$cfg.Endpoints) {
         Url = `$ep.Url
         Purpose = `$ep.Purpose
         HttpStatus = `$httpCode
+        RangeSupported = `$rangeSupported
         ProxyAuthRequired = `$proxyAuth
         Status = `$status
         LatencyMs = [int]`$sw.ElapsedMilliseconds

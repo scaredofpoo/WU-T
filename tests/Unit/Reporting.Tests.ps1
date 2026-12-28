@@ -43,8 +43,13 @@ try {
 
     $escMd = Get-Content -LiteralPath $files['EscalationBrief'] -Raw -Encoding UTF8
     Assert-Contains $escMd 'RC-PROXY-407' 'Escalation brief includes RC-PROXY-407'
+    Assert-Contains $escMd 'Comparative Probe Evidence' 'Escalation brief includes comparative evidence section'
+    Assert-Contains $escMd 'SYSTEM Probe:' 'Escalation brief includes SYSTEM probe delta'
+    Assert-Contains $escMd 'A/B Test:' 'Escalation brief includes A/B test summary'
     Assert-NotContains $escMd 'SuperSecretPass' 'Escalation brief scrubs password'
     Assert-NotContains $escMd 'SRV-PROXY407' 'Escalation brief respects -Redact'
+
+    Assert-Contains $html "execCommand('copy')" 'HTML report includes offline file:// clipboard copy fallback'
 } finally {
     Remove-Item -LiteralPath $tmpRep -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -146,7 +146,7 @@ function Invoke-WUTDiagStorageAndServicing {
     }
 
     # Check 6: Patch Freshness / Recent HotFixes
-    $hotfixes = @(& $p.GetHotFixes)
+    $hotfixes = @(Get-WUTHotFixesCached -Context $Context)
     $maxDays = if ($Context.Baseline) { [int]$Context.Baseline.MaxDaysSinceLastUpdate } else { 90 }
     $latestDate = $null
     $latestKb = ''

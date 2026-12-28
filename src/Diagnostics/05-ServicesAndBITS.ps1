@@ -17,8 +17,14 @@ function Invoke-WUTDiagServicesAndBITS {
     $serviceSnapshots = @()
     $sddlWarnings = @()
 
+    $serviceMap = @{}
+    if ($p.ContainsKey('GetServicesInfo') -and $null -ne $p.GetServicesInfo) {
+        $fetched = & $p.GetServicesInfo $requiredServices
+        if ($null -ne $fetched) { $serviceMap = $fetched }
+    }
+
     foreach ($svcName in $requiredServices) {
-        $info = & $p.GetServiceInfo $svcName
+        $info = if ($serviceMap.ContainsKey($svcName)) { $serviceMap[$svcName] } else { & $p.GetServiceInfo $svcName }
         if ($null -eq $info) {
             if ($svcName -in @('wuauserv', 'bits', 'cryptsvc', 'trustedinstaller')) {
                 $stoppedCritical += "$svcName (missing)"

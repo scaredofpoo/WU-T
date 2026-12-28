@@ -320,8 +320,18 @@ th{background:var(--surface2);font-size:12px;text-transform:uppercase;letter-spa
   var sInput=document.getElementById('checkSearch');
   if(sInput){sInput.addEventListener('input',filterChecks);}
   function copyText(txt,btn){
+    function markCopied(){btn.textContent='Copied!';setTimeout(function(){btn.textContent=btn.getAttribute('data-orig')||'Copy';},1200);}
+    function fallbackCopy(){
+      var ta=document.createElement('textarea');
+      ta.value=txt;ta.style.position='fixed';ta.style.left='-9999px';
+      document.body.appendChild(ta);ta.focus();ta.select();
+      try{if(document.execCommand('copy')){markCopied();}}catch(e){}
+      document.body.removeChild(ta);
+    }
     if(navigator.clipboard&&navigator.clipboard.writeText){
-      navigator.clipboard.writeText(txt).then(function(){btn.textContent='Copied!';setTimeout(function(){btn.textContent=btn.getAttribute('data-orig')||'Copy';},1200);});
+      navigator.clipboard.writeText(txt).then(markCopied,fallbackCopy);
+    }else{
+      fallbackCopy();
     }
   }
   var cbtns=document.querySelectorAll('.copy-btn[data-copy]');

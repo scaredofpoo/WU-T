@@ -88,6 +88,19 @@ function Invoke-WUTCorrelator {
         & $markCovered @('0x8024402f', '0x80072efe')
     }
 
+    # 2b. RC-TLS-CERT-INVALID: Non-MITM invalid/expired/CN-mismatch TLS certificate (including HTTPS WSUS)
+    $tlsBadNonMitm = @($curEndpoints | Where-Object { $null -ne $_.CertValid -and $_.CertValid -eq $false -and -not $_.SslInspectionDetected })
+    if ($tlsBadNonMitm.Count -gt 0) {
+        $ev = @($tlsBadNonMitm | ForEach-Object { "$($_.Endpoint): $($_.ErrorDetail) (Issuer=$($_.CertIssuer), NotAfter=$($_.CertNotAfter))" })
+        $findings.Add((New-WUTRootCause -Id 'RC-TLS-CERT-INVALID' -Title 'Invalid, Expired, or Untrusted TLS Certificate' `
+            -Severity 'Critical' -Confidence 95 -Category 'TLS/SSL' `
+            -Explanation 'An HTTPS endpoint (such as an internal HTTPS WSUS server or Microsoft Update host) presented a certificate that failed validation (expired, hostname/CN mismatch, or untrusted chain).' `
+            -Evidence $ev -ErrorCodes @(Get-WUTDecodedSubset -Context $Context -Codes @('0x80072f06', '0x80072f8f', '0x80072f0d')) `
+            -RequiresExternalTeam $true `
+            -ExternalTeamAction 'Renew/fix the TLS certificate on the WSUS server or verify corporate/root CA trust and system clock on this server.'))
+        & $markCovered @('0x80072f06', '0x80072f8f', '0x80072f0d')
+    }
+
     # 3. RC-PROXY-CDN-BLOCK: HTTP Range (206) stripped / CDN download block
     $rangeBad = @($curEndpoints | Where-Object { $null -ne $_.RangeSupported -and $_.RangeSupported -eq $false })
     $errRange = Test-WUTHasErrorCode -Context $Context -Codes @('0x80200013', '0x80200014', '0x80200011', '0x80246002')
@@ -388,16 +401,28 @@ function Invoke-WUTCorrelator {
         if ($pol -and -not [string]::IsNullOrEmpty($pol.WUServer)) {
             $requiredUrls += "$($pol.WUServer) (Internal WSUS - bypass proxy)"
         }
+        $sysDelta = @()
+        if ($sysEndpoints.Count -gt 0) {
+            $sysBadCount = @($sysEndpoints | Where-Object { $_.Status -in @('Fail', 'Critical') }).Count
+            $sys407Count = @($sysEndpoints | Where-Object { $_.ProxyAuthRequired -or $_.HttpStatus -eq 407 }).Count
+            $sysDelta += "NT AUTHORITY\SYSTEM probe: $sysBadCount/$($sysEndpoints.Count) failed ($sys407Count hit HTTP 407)."
+        }
+        $abEvidence = @()
+        if ($Context.ABSummary -and $Context.ABSummary.Count -gt 0) {
+            foreach ($ab in $Context.ABSummary) {
+                $abEvidence += $ab.Summary
+            }
+        }
         $Context.NetworkEscalation = [PSCustomObject]@{
-            Required         = $true
-            Hostname         = $Context.Hostname
-            Domain           = $Context.Domain
-            GeneratedAtUtc   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            UpdateMode       = $Context.DetectedMode
-            WinHttpProxy     = if ($prx) { $prx.WinHttpProxy } else { '' }
-            WinHttpBypass    = if ($prx) { $prx.WinHttpBypass } else { '' }
-            Summary          = "External network/proxy/firewall or WSUS server action required for $($extFindings.Count) finding(s)."
-            Findings         = @($extFindings | ForEach-Object {
+            Required          = $true
+            Hostname          = $Context.Hostname
+            Domain            = $Context.Domain
+            GeneratedAtUtc    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            UpdateMode        = $Context.DetectedMode
+            WinHttpProxy      = if ($prx) { $prx.WinHttpProxy } else { '' }
+            WinHttpBypass     = if ($prx) { $prx.WinHttpBypass } else { '' }
+            Summary           = "External network/proxy/firewall or WSUS server action required for $($extFindings.Count) finding(s)."
+            Findings          = @($extFindings | ForEach-Object {
                 [PSCustomObject]@{
                     Id                 = $_.Id
                     Title              = $_.Title
@@ -406,7 +431,9 @@ function Invoke-WUTCorrelator {
                     Evidence           = $_.Evidence
                 }
             })
-            BlockedEndpoints = $blockedEndpoints
+            BlockedEndpoints  = $blockedEndpoints
+            ABComparisons     = $abEvidence
+            SystemDelta       = $sysDelta
             RequiredAllowList = $requiredUrls
         }
     } else {

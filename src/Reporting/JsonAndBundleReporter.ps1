@@ -40,6 +40,22 @@ function New-WUTNetworkEscalationMarkdown {
         $null = $sb.AppendLine('')
     }
 
+    if (($ne.PSObject.Properties['ABComparisons'] -and $ne.ABComparisons.Count -gt 0) -or ($ne.PSObject.Properties['SystemDelta'] -and $ne.SystemDelta.Count -gt 0)) {
+        $null = $sb.AppendLine('## Comparative Probe Evidence (A/B Proxy & SYSTEM Context)')
+        $null = $sb.AppendLine('')
+        if ($ne.PSObject.Properties['ABComparisons']) {
+            foreach ($abLine in $ne.ABComparisons) {
+                $null = $sb.AppendLine("- **A/B Test:** $(& $esc $abLine)")
+            }
+        }
+        if ($ne.PSObject.Properties['SystemDelta']) {
+            foreach ($sdLine in $ne.SystemDelta) {
+                $null = $sb.AppendLine("- **SYSTEM Probe:** $(& $esc $sdLine)")
+            }
+        }
+        $null = $sb.AppendLine('')
+    }
+
     $null = $sb.AppendLine('## Required Windows Update Allow-List (No Proxy Auth / No SSL Inspection)')
     $null = $sb.AppendLine('')
     foreach ($u in $ne.RequiredAllowList) {

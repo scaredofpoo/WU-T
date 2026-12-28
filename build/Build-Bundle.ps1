@@ -20,6 +20,7 @@ $moduleOrder = @(
     'Core/ErrorCatalog.ps1',
     'Core/Context.ps1',
     'Core/Providers.ps1',
+    'Core/Pipeline.ps1',
     'Diagnostics/01-SystemAndOS.ps1',
     'Diagnostics/02-PolicyAndWSUS.ps1',
     'Diagnostics/03-ProxyAndNetwork.ps1',

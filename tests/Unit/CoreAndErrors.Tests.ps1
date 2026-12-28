@@ -65,3 +65,22 @@ Assert-True $z.IsInspection 'Zscaler detected as SSL inspection'
 Assert-Equal $z.Vendor 'Zscaler' 'Vendor name matches Zscaler'
 $ms = Test-WUTKnownSslInspectionIssuer -Issuer 'CN=Microsoft Azure TLS Issuing CA 01'
 Assert-True (-not $ms.IsInspection) 'Microsoft CA is NOT flagged as SSL inspection'
+$certCa = Test-WUTKnownSslInspectionIssuer -Issuer 'CN=Certainly Intermediate R1, O=Certainly, C=US'
+Assert-True (-not $certCa.IsInspection) 'Certainly CA is NOT flagged as SSL inspection'
+
+# Read-WUTHttpHeaderBlock reads full headers across chunk boundary
+$hdrRaw = "HTTP/1.1 200 Connection established`r`nProxy-Agent: CorpProxy/2.0`r`nX-Test: OK`r`n`r`nBODYDATA"
+$hdrBytes = [System.Text.Encoding]::ASCII.GetBytes($hdrRaw)
+$hdrStream = New-Object System.IO.MemoryStream(,$hdrBytes)
+try {
+    $parsedHdr = Read-WUTHttpHeaderBlock -Stream $hdrStream -MaxBytes 16384
+    Assert-Contains $parsedHdr 'HTTP/1.1 200 Connection established' 'Read-WUTHttpHeaderBlock returns status line'
+    Assert-Contains $parsedHdr 'X-Test: OK' 'Read-WUTHttpHeaderBlock returns final header line'
+    Assert-NotContains $parsedHdr 'BODYDATA' 'Read-WUTHttpHeaderBlock stops cleanly at CRLFCRLF'
+} finally {
+    $hdrStream.Dispose()
+}
+
+# Verify ToolVersion bumped to 1.1.0
+$ctxVer = New-WUTContext -Options @{ ConsoleOnly = $true } -Providers (New-WUTMockScenarioProviders -Scenario 'HealthyMU2022')
+Assert-Equal $ctxVer.ToolVersion '1.1.0' 'ToolVersion is 1.1.0'

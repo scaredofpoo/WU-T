@@ -117,17 +117,34 @@ function Invoke-WUTDiagProxyAndNetwork {
         else { '' }
     $pacReachable = $null
     $pacProxies = @()
+    $pacEmpty = $false
     $pacError = ''
     if (-not [string]::IsNullOrEmpty($pacUrl)) {
-        $pacProbe = & $p.InvokeEndpointProbe -Profile 'Current' -EndpointName 'PAC-AutoConfig' -Url $pacUrl `
-            -Purpose 'Proxy PAC File' -ProxyUrl '' -CheckRange $false -TimeoutSeconds 8 -ExpectedCorporateCA ''
-        $pacReachable = ($pacProbe.DnsResolved -and $pacProbe.TcpConnected -and $pacProbe.HttpStatus -ge 200 -and $pacProbe.HttpStatus -lt 400)
-        if (-not $pacReachable) {
-            $pacError = if ($pacProbe.ErrorDetail) { $pacProbe.ErrorDetail } else { "HTTP $($pacProbe.HttpStatus)" }
-        }
-        if ($pacProbe.RawHeaders -and $pacProbe.RawHeaders.ContainsKey('X-Mock-PacBody')) {
-            $dirs = Get-WUTPacDirectives -PacContent ([string]$pacProbe.RawHeaders['X-Mock-PacBody'])
-            $pacProxies = @($dirs.Proxies)
+        if ($p.ContainsKey('GetPacContent') -and $null -ne $p.GetPacContent) {
+            $pacResp = & $p.GetPacContent -Url $pacUrl -TimeoutSeconds 8 -MaxBytes 262144
+            $pacReachable = [bool]$pacResp.Reachable
+            if ($pacReachable) {
+                $pacBody = [string]$pacResp.Body
+                if ([string]::IsNullOrWhiteSpace($pacBody)) {
+                    $pacEmpty = $true
+                } else {
+                    $dirs = Get-WUTPacDirectives -PacContent $pacBody
+                    $pacProxies = @($dirs.Proxies)
+                }
+            } else {
+                $pacError = if ($pacResp.Error) { [string]$pacResp.Error } else { "HTTP $($pacResp.HttpStatus)" }
+            }
+        } else {
+            $pacProbe = & $p.InvokeEndpointProbe -Profile 'Current' -EndpointName 'PAC-AutoConfig' -Url $pacUrl `
+                -Purpose 'Proxy PAC File' -ProxyUrl '' -CheckRange $false -TimeoutSeconds 8 -ExpectedCorporateCA ''
+            $pacReachable = ($pacProbe.DnsResolved -and $pacProbe.TcpConnected -and $pacProbe.HttpStatus -ge 200 -and $pacProbe.HttpStatus -lt 400)
+            if (-not $pacReachable) {
+                $pacError = if ($pacProbe.ErrorDetail) { $pacProbe.ErrorDetail } else { "HTTP $($pacProbe.HttpStatus)" }
+            }
+            if ($pacProbe.RawHeaders -and $pacProbe.RawHeaders.ContainsKey('X-Mock-PacBody')) {
+                $dirs = Get-WUTPacDirectives -PacContent ([string]$pacProbe.RawHeaders['X-Mock-PacBody'])
+                $pacProxies = @($dirs.Proxies)
+            }
         }
     }
 
@@ -244,7 +261,12 @@ function Invoke-WUTDiagProxyAndNetwork {
     }
 
     if (-not [string]::IsNullOrEmpty($pacUrl)) {
-        if ($pacReachable) {
+        if ($pacReachable -and $pacEmpty) {
+            Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'PRX-006' -Category 'Proxy' `
+                -Name 'PAC Auto-Config Script Reachability' -Status 'Warning' `
+                -Summary "PAC script returned HTTP 2xx but body was empty: $pacUrl" `
+                -Evidence @{ PacUrl = $pacUrl } -RemediationIds @('REM-WINHTTP-SET', 'REM-WINHTTP-RESET'))
+        } elseif ($pacReachable) {
             $pacNote = "PAC script reachable: $pacUrl"
             if ($pacProxies.Count -gt 0) { $pacNote += " (discovered proxies: $($pacProxies -join ', '))" }
             Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'PRX-006' -Category 'Proxy' `

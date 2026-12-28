@@ -31,6 +31,10 @@
     Root directory for timestamped report output (default: .\WU-T_Reports).
 .PARAMETER ConsoleOnly
     Prints the console summary without writing report files to disk.
+.PARAMETER Quiet
+    Suppresses the console report output (ideal for RMM/automation consuming JSON reports and exit codes).
+.PARAMETER NoParallel
+    Disables RunspacePool parallel endpoint probing and forces sequential probes.
 .PARAMETER ExportBundle
     Creates a compressed .zip support bundle containing reports and sanitized raw diagnostic artifacts.
 .PARAMETER Redact
@@ -54,6 +58,8 @@ param(
     [string]$ConfigPath = '',
     [string]$OutputPath = '',
     [switch]$ConsoleOnly,
+    [switch]$Quiet,
+    [switch]$NoParallel,
     [switch]$ExportBundle,
     [switch]$Redact,
     [int]$TimeoutSeconds = 15,
@@ -65,20 +71,21 @@ param(
 # Source SHA-256 Manifest:
 #   Core/Models.ps1 : 5fd880e13413ebd0ca4e3caca8f7f21ca751b18330b9276c62ccdb8227738a13
 #   Core/ErrorCatalog.ps1 : 6eb0a16b3e614d75f2806560e36040ec0aa3cc4e861f2e294c5e44e4f1ea73b3
-#   Core/Context.ps1 : cf4325d391bb60a56cc70da0c00773cf6f62cfefb42125ecc0ccaece153583bc
-#   Core/Providers.ps1 : 586d6f1dd10917cd4b46c60c6bc9f630298013113b9da5cbf076db04f061f14a
-#   Diagnostics/01-SystemAndOS.ps1 : f8276091edf3e672c5a24c5d1f971677a8cee8be1f38d389f64e7a4dab3d4073
+#   Core/Context.ps1 : 5cbcd53e6771ccfec51688d8359dd6baa5ee601a3af988fae580522a5ca625e5
+#   Core/Providers.ps1 : 23d565879f2bb4481fb90c9f520f12553af24cc2251b4931d39157100d80c874
+#   Core/Pipeline.ps1 : a890bd46554c621ff69fa1bb2a5222c14ec5e44959ea595a0c440cb6fc9ad906
+#   Diagnostics/01-SystemAndOS.ps1 : d2087dc7b798c89e6ad5f418fe5ebfe12bfb4bb0d2517402a17425fcb102cc28
 #   Diagnostics/02-PolicyAndWSUS.ps1 : 1d84273868d179ffe5c35229e768a08f9b9bc99eba6e7fd545f6ac0bd94219e4
-#   Diagnostics/03-ProxyAndNetwork.ps1 : 04062cbd5220d5621bd135a96cf88a877f232ad0dbb85833dff018adb02a58f4
-#   Diagnostics/04-EndpointAndTLS.ps1 : 12037aed1a02f71ce6fe87801806a3f7c139833e321055a8bc040759974ae5cd
-#   Diagnostics/05-ServicesAndBITS.ps1 : 174ba27937b250c1dff09be22b94ea9d81eb30168496b9fe85893ccd5992591b
-#   Diagnostics/06-StorageAndServicing.ps1 : 48edd1cab25beabca6ca2f71eaa1a172e10a3db38bee5a30d25489512c059ffb
+#   Diagnostics/03-ProxyAndNetwork.ps1 : 1b204a8aa0c518ae20639874c39de37436e33d4ca38e150e8f9b0b526f771bd8
+#   Diagnostics/04-EndpointAndTLS.ps1 : 94874a43d5773ef5edadfd96917a2e5503c02fe5a53c385c6c6c3b853ee7fb59
+#   Diagnostics/05-ServicesAndBITS.ps1 : 46421b59cbd904ea61b1a1991857ecc7a3558c0a9f81310518678ba248a5994c
+#   Diagnostics/06-StorageAndServicing.ps1 : 3013c9834116d5dbe9fd501cd7d869131deddb52e7075ec8545abd70751a020c
 #   Diagnostics/07-LogsAndHistory.ps1 : d8419523c60f1465ecf94d43e840c53354ecf67bd547fcae6814c907d51d6df3
-#   Analysis/Correlator.ps1 : 6cc86dc64ab371a4ce2b6e57071012cb37ef5e270ce14e7d4d72b34bee4749bf
-#   Remediation/Remediator.ps1 : 9532e00546824551115eee6f179fb6ebdfa605679d8da9d9b0b875a850a92c98
+#   Analysis/Correlator.ps1 : 5798d68f219eb168e45e488e703ac92a0c8e4680c2684859073962e57c9992dd
+#   Remediation/Remediator.ps1 : f88497380c8bab9d2c8a3315ac7cda4cdee4ce9e6adc3505a5818e882a677b5e
 #   Reporting/ConsoleReporter.ps1 : d8d00ade736bc84fa4f436e2a1d3971a3e420145409c874909cb6dd3174f58d4
-#   Reporting/JsonAndBundleReporter.ps1 : 6c27bea4050983a7733842f80381812ef3a5b24119892396b257430a68c73ed0
-#   Reporting/HtmlReporter.ps1 : dbacb88f55b8edcf0cbe5d0d1cb6194d88cb57ef2169a75ba128647b5ecc56cf
+#   Reporting/JsonAndBundleReporter.ps1 : 86ba75abf57a9fb992ba12ef29721892e5d97deec5eafeac656c622880558835
+#   Reporting/HtmlReporter.ps1 : 57f557d7536a8cfb8e0dfbaf446c22ff34dd5fb4aa91e5e0f71769905066bb2c
 #   Reporting/InteractiveMenu.ps1 : 0fc0f8a624f4cf64d4a7d3b6619a4d09e18aa6c7ad69a900f41f05eb39d75db8
 # =============================================================================
 
@@ -567,6 +574,7 @@ function New-WUTContext {
         [hashtable]$Providers = $null
     )
 
+    $isDefaultProviders = ($null -eq $Providers -and $null -eq $script:WUTCustomProviders)
     if ($null -eq $Providers) {
         $Providers = Get-WUTProviders
     }
@@ -592,7 +600,7 @@ function New-WUTContext {
 
     $ctx = [PSCustomObject]@{
         ToolName             = 'WU-T (Windows Update Troubleshooter)'
-        ToolVersion          = '1.0.0'
+        ToolVersion          = '1.1.0'
         RunId                = $runId
         StartedAtUtc         = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         CompletedAtUtc       = ''
@@ -603,6 +611,7 @@ function New-WUTContext {
         LanguageMode         = $langMode
         OSInfo               = $osInfo
         Providers            = $Providers
+        IsDefaultProviders   = $isDefaultProviders
         Baseline             = $baseline
         Options              = [PSCustomObject]@{
             Deep               = [bool]($Options['Deep'])
@@ -617,6 +626,8 @@ function New-WUTContext {
             RemediationIds     = if ($Options.ContainsKey('RemediationIds') -and $null -ne $Options['RemediationIds']) { @($Options['RemediationIds']) } else { @() }
             Interactive        = [bool]($Options['Interactive'])
             ConsoleOnly        = [bool]($Options['ConsoleOnly'])
+            Quiet              = [bool]($Options['Quiet'])
+            NoParallel         = [bool]($Options['NoParallel'])
             ExportBundle       = [bool]($Options['ExportBundle'])
             Redact             = [bool]($Options['Redact'])
             ConfigPath         = $configPath
@@ -631,6 +642,8 @@ function New-WUTContext {
         StorageState         = $null
         LogsState            = $null
         NetworkEscalation    = $null
+        ABSummary            = @()
+        CachedHotFixes       = $null
         Checks               = New-Object System.Collections.Generic.List[object]
         EndpointResults      = New-Object System.Collections.Generic.List[object]
         RootCauses           = New-Object System.Collections.Generic.List[object]
@@ -770,6 +783,14 @@ function Add-WUTEndpointResult {
         [Parameter(Mandatory = $true)][object]$Result
     )
     $Context.EndpointResults.Add($Result)
+}
+
+function Get-WUTHotFixesCached {
+    param([Parameter(Mandatory = $true)][object]$Context)
+    if ($null -eq $Context.CachedHotFixes) {
+        $Context.CachedHotFixes = @(& $Context.Providers.GetHotFixes)
+    }
+    return @($Context.CachedHotFixes)
 }
 #endregion === Core/Context.ps1 ===
 
@@ -980,6 +1001,35 @@ function Test-WUTKnownSslInspectionIssuer {
     return [PSCustomObject]@{ IsInspection = $true; Vendor = 'Unknown / Internal Enterprise CA' }
 }
 
+function Read-WUTHttpHeaderBlock {
+    param(
+        [Parameter(Mandatory = $true)][System.IO.Stream]$Stream,
+        [int]$MaxBytes = 16384
+    )
+
+    $ms = New-Object System.IO.MemoryStream
+    $buf = New-Object byte[] 2048
+    $headerText = ''
+    try {
+        while ($ms.Length -lt $MaxBytes) {
+            $toRead = [Math]::Min($buf.Length, ($MaxBytes - [int]$ms.Length))
+            $n = $Stream.Read($buf, 0, $toRead)
+            if ($n -le 0) { break }
+            $ms.Write($buf, 0, $n)
+            $current = [System.Text.Encoding]::ASCII.GetString($ms.GetBuffer(), 0, [int]$ms.Length)
+            $idx = $current.IndexOf("`r`n`r`n")
+            if ($idx -ge 0) {
+                $headerText = $current.Substring(0, $idx)
+                break
+            }
+            $headerText = $current
+        }
+    } finally {
+        $ms.Dispose()
+    }
+    return $headerText
+}
+
 function Invoke-WUTRawEndpointProbe {
     param(
         [string]$Profile,
@@ -1069,17 +1119,15 @@ function Invoke-WUTRawEndpointProbe {
 
         # If proxying HTTPS, send HTTP CONNECT tunnel request first
         if ($useProxy -and $isHttps) {
-            $connectReq = "CONNECT ${targetHost}:${targetPort} HTTP/1.1`r`nHost: ${targetHost}:${targetPort}`r`nUser-Agent: WU-T/1.0`r`n`r`n"
+            $connectReq = "CONNECT ${targetHost}:${targetPort} HTTP/1.1`r`nHost: ${targetHost}:${targetPort}`r`nUser-Agent: WU-T/1.1`r`n`r`n"
             $connectBytes = [System.Text.Encoding]::ASCII.GetBytes($connectReq)
             $stream.Write($connectBytes, 0, $connectBytes.Length)
             $stream.Flush()
 
-            $respBuf = New-Object byte[] 8192
-            $read = $stream.Read($respBuf, 0, $respBuf.Length)
-            if ($read -le 0) {
+            $respText = Read-WUTHttpHeaderBlock -Stream $stream -MaxBytes 16384
+            if ([string]::IsNullOrEmpty($respText)) {
                 throw 'Proxy closed connection during HTTP CONNECT.'
             }
-            $respText = [System.Text.Encoding]::ASCII.GetString($respBuf, 0, $read)
             $lines = $respText -split "`r`n"
             if ($lines.Count -gt 0 -and $lines[0] -match '^HTTP/\d\.\d\s+(\d{3})\s*(.*)$') {
                 $httpStatus = [int]$Matches[1]
@@ -1121,42 +1169,58 @@ function Invoke-WUTRawEndpointProbe {
 
         $activeStream = $stream
 
-        # Step 3: TLS Handshake + Certificate inspection for HTTPS
+        # Step 3: TLS Handshake + Certificate inspection for HTTPS (thread-safe local closure state)
         if ($isHttps) {
-            $script:WUTTempSslErrors = [System.Net.Security.SslPolicyErrors]::None
-            $script:WUTTempCert = $null
-            $certCallback = [System.Net.Security.RemoteCertificateValidationCallback]{
+            $tlsState = @{
+                Errors = [System.Net.Security.SslPolicyErrors]::None
+                Cert   = $null
+            }
+            $certCallback = ([System.Net.Security.RemoteCertificateValidationCallback]{
                 param($sender, $certificate, $chain, $sslPolicyErrors)
-                $script:WUTTempSslErrors = $sslPolicyErrors
+                $tlsState.Errors = $sslPolicyErrors
                 if ($null -ne $certificate) {
-                    $script:WUTTempCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certificate)
+                    $tlsState.Cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($certificate)
                 }
                 return $true
-            }
+            }).GetNewClosure()
             $sslStream = New-Object System.Net.Security.SslStream($stream, $false, $certCallback)
             $protocols = [System.Security.Authentication.SslProtocols]::Tls12
+            $hasTls13 = $false
             try {
                 $protocols = $protocols -bor [System.Security.Authentication.SslProtocols]::Tls13
+                $hasTls13 = $true
             } catch {
                 # TLS 1.3 enum value unavailable on older .NET 4.x
             }
-            $sslStream.AuthenticateAsClient($targetHost, $null, $protocols, $false)
+            try {
+                $sslStream.AuthenticateAsClient($targetHost, $null, $protocols, $false)
+            } catch {
+                if ($hasTls13) {
+                    # Retry with TLS 1.2 only for older .NET/OS stacks that reject Tls13 flag at handshake time
+                    $sslStream.AuthenticateAsClient($targetHost, $null, [System.Security.Authentication.SslProtocols]::Tls12, $false)
+                } else {
+                    throw
+                }
+            }
             $tlsProtocol = [string]$sslStream.SslProtocol
-            $certValid = ($script:WUTTempSslErrors -eq [System.Net.Security.SslPolicyErrors]::None)
-            if ($null -ne $script:WUTTempCert) {
-                $certSubject = [string]$script:WUTTempCert.Subject
-                $certIssuer = [string]$script:WUTTempCert.Issuer
-                $certThumbprint = [string]$script:WUTTempCert.Thumbprint
-                $certNotAfter = $script:WUTTempCert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-                $insp = Test-WUTKnownSslInspectionIssuer -Issuer $certIssuer -ExpectedCorporateCA $ExpectedCorporateCA
-                $sslInspection = $insp.IsInspection
-                $sslVendor = $insp.Vendor
-                if (-not $certValid -and $script:WUTTempSslErrors.ToString() -match 'RemoteCertificateChainErrors') {
+            $certValid = ($tlsState.Errors -eq [System.Net.Security.SslPolicyErrors]::None)
+            if ($null -ne $tlsState.Cert) {
+                $certSubject = [string]$tlsState.Cert.Subject
+                $certIssuer = [string]$tlsState.Cert.Issuer
+                $certThumbprint = [string]$tlsState.Cert.Thumbprint
+                $certNotAfter = $tlsState.Cert.NotAfter.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                # Internal HTTPS WSUS legitimately uses a corporate enterprise CA — do not flag as MITM
+                if ($EndpointName -notlike 'WSUS*') {
+                    $insp = Test-WUTKnownSslInspectionIssuer -Issuer $certIssuer -ExpectedCorporateCA $ExpectedCorporateCA
+                    $sslInspection = $insp.IsInspection
+                    $sslVendor = $insp.Vendor
+                }
+                if (-not $certValid -and $tlsState.Errors.ToString() -match 'RemoteCertificateChainErrors') {
                     $rootCaTrusted = $false
                 }
             }
             if (-not $certValid) {
-                $errorDetail = "TLS certificate validation errors: $($script:WUTTempSslErrors)"
+                $errorDetail = "TLS certificate validation errors: $($tlsState.Errors)"
             }
             $activeStream = $sslStream
         }
@@ -1168,7 +1232,7 @@ function Invoke-WUTRawEndpointProbe {
         $reqLines = @(
             "$method $requestTarget HTTP/1.1",
             "Host: $($uri.Authority)",
-            "User-Agent: Windows-Update-Agent/10.0 WU-T/1.0",
+            "User-Agent: Windows-Update-Agent/10.0 WU-T/1.1",
             "Connection: close"
         )
         if ($CheckRange) {
@@ -1179,11 +1243,8 @@ function Invoke-WUTRawEndpointProbe {
         $activeStream.Write($reqBytes, 0, $reqBytes.Length)
         $activeStream.Flush()
 
-        $httpBuf = New-Object byte[] 8192
-        $bytesRead = $activeStream.Read($httpBuf, 0, $httpBuf.Length)
-        if ($bytesRead -gt 0) {
-            $rawResp = [System.Text.Encoding]::ASCII.GetString($httpBuf, 0, $bytesRead)
-            $headerBlock = ($rawResp -split "`r`n`r`n", 2)[0]
+        $headerBlock = Read-WUTHttpHeaderBlock -Stream $activeStream -MaxBytes 16384
+        if (-not [string]::IsNullOrEmpty($headerBlock)) {
             $hLines = $headerBlock -split "`r`n"
             if ($hLines.Count -gt 0 -and $hLines[0] -match '^HTTP/\d\.\d\s+(\d{3})\s*(.*)$') {
                 $httpStatus = [int]$Matches[1]
@@ -1427,19 +1488,61 @@ function Get-WUTDefaultProviders {
                 $wmi = Get-WmiObject -Class Win32_Service -Filter "Name='$Name'" -ErrorAction SilentlyContinue
             }
             $sddl = ''
-            try {
-                $sd = Invoke-WUTProcessWithTimeout -FilePath 'sc.exe' -Arguments "sdshow $Name" -TimeoutSeconds 5
-                if ($sd.ExitCode -eq 0) { $sddl = $sd.StdOut.Trim() }
-            } catch {}
-            return [PSCustomObject]@{
-                Name      = [string]$svc.Name
-                DisplayName = [string]$svc.DisplayName
-                Status    = [string]$svc.Status
-                StartType = if ($wmi -and $wmi.StartMode) { [string]$wmi.StartMode } else { [string]$svc.StartType }
-                StartName = if ($wmi) { [string]$wmi.StartName } else { '' }
-                PathName  = if ($wmi) { [string]$wmi.PathName } else { '' }
-                Sddl      = $sddl
+            if ($Name -in @('wuauserv', 'bits')) {
+                try {
+                    $sd = Invoke-WUTProcessWithTimeout -FilePath 'sc.exe' -Arguments "sdshow $Name" -TimeoutSeconds 5
+                    if ($sd.ExitCode -eq 0) { $sddl = $sd.StdOut.Trim() }
+                } catch {}
             }
+            return [PSCustomObject]@{
+                Name        = [string]$svc.Name
+                DisplayName = [string]$svc.DisplayName
+                Status      = [string]$svc.Status
+                StartType   = if ($wmi -and $wmi.StartMode) { [string]$wmi.StartMode } else { [string]$svc.StartType }
+                StartName   = if ($wmi) { [string]$wmi.StartName } else { '' }
+                PathName    = if ($wmi) { [string]$wmi.PathName } else { '' }
+                Sddl        = $sddl
+            }
+        }
+
+        GetServicesInfo = {
+            param([string[]]$Names)
+            if (-not $isWin) { return @{} }
+            $result = @{}
+            if ($null -eq $Names -or $Names.Count -eq 0) { return $result }
+            $filter = (@($Names | ForEach-Object { "Name='$_'" })) -join ' OR '
+            $wmiMap = @{}
+            try {
+                $allWmi = Get-CimInstance -ClassName Win32_Service -Filter $filter -ErrorAction Stop
+                foreach ($w in $allWmi) { $wmiMap[([string]$w.Name).ToLowerInvariant()] = $w }
+            } catch {
+                try {
+                    $allWmi = Get-WmiObject -Class Win32_Service -Filter $filter -ErrorAction SilentlyContinue
+                    foreach ($w in $allWmi) { $wmiMap[([string]$w.Name).ToLowerInvariant()] = $w }
+                } catch {}
+            }
+            foreach ($n in $Names) {
+                $svc = Get-Service -Name $n -ErrorAction SilentlyContinue
+                if ($null -eq $svc) { continue }
+                $wmi = $wmiMap[$n.ToLowerInvariant()]
+                $sddl = ''
+                if ($n -in @('wuauserv', 'bits')) {
+                    try {
+                        $sd = Invoke-WUTProcessWithTimeout -FilePath 'sc.exe' -Arguments "sdshow $n" -TimeoutSeconds 5
+                        if ($sd.ExitCode -eq 0) { $sddl = $sd.StdOut.Trim() }
+                    } catch {}
+                }
+                $result[$n] = [PSCustomObject]@{
+                    Name        = [string]$svc.Name
+                    DisplayName = [string]$svc.DisplayName
+                    Status      = [string]$svc.Status
+                    StartType   = if ($wmi -and $wmi.StartMode) { [string]$wmi.StartMode } else { [string]$svc.StartType }
+                    StartName   = if ($wmi) { [string]$wmi.StartName } else { '' }
+                    PathName    = if ($wmi) { [string]$wmi.PathName } else { '' }
+                    Sddl        = $sddl
+                }
+            }
+            return $result
         }
 
         GetDiskSpace = {
@@ -1466,16 +1569,36 @@ function Get-WUTDefaultProviders {
         GetWinREInfo = {
             if (-not $isWin) { return $null }
             try {
-                $vols = Get-CimInstance -ClassName Win32_Volume -Filter 'DriveType=3' -ErrorAction Stop
+                $vols = @(Get-CimInstance -ClassName Win32_Volume -Filter 'DriveType=3' -ErrorAction Stop)
+                $efiVol = $null
+                $candidates = @()
                 foreach ($v in $vols) {
-                    $isRecovery = ($v.Label -match '(?i)Recovery|System Reserved|EFI') -or ([string]::IsNullOrEmpty($v.DriveLetter) -and $v.Capacity -gt 0 -and $v.Capacity -lt 2GB)
-                    if ($isRecovery) {
-                        return [PSCustomObject]@{
-                            Label     = if ($v.Label) { [string]$v.Label } else { 'Recovery/System Partition' }
-                            SizeMB    = [math]::Round($v.Capacity / 1MB, 1)
-                            FreeMB    = [math]::Round($v.FreeSpace / 1MB, 1)
-                            DriveLetter = [string]$v.DriveLetter
-                        }
+                    $fs = ([string]$v.FileSystem).ToUpperInvariant()
+                    $lbl = [string]$v.Label
+                    $noDrive = [string]::IsNullOrEmpty($v.DriveLetter)
+                    if ($fs -eq 'FAT32' -and $noDrive -and $v.Capacity -gt 0 -and $v.Capacity -le 512MB) {
+                        # EFI System Partition is normally FAT32 (~100 MB) and intentionally has <100 MB free
+                        $efiVol = $v
+                        continue
+                    }
+                    $isWinRe = ($lbl -match '(?i)WinRE|Recovery|Windows RE') -or ($noDrive -and $fs -eq 'NTFS' -and $v.Capacity -gt 0 -and $v.Capacity -lt 4GB)
+                    if ($isWinRe) {
+                        $candidates += $v
+                    }
+                }
+                if ($candidates.Count -gt 0) {
+                    # Prefer explicitly labeled Recovery volume, otherwise largest NTFS hidden recovery volume
+                    $picked = $candidates | Where-Object { [string]$_.Label -match '(?i)WinRE|Recovery|Windows RE' } | Select-Object -First 1
+                    if ($null -eq $picked) {
+                        $picked = $candidates | Sort-Object Capacity -Descending | Select-Object -First 1
+                    }
+                    return [PSCustomObject]@{
+                        Label       = if ($picked.Label) { [string]$picked.Label } else { 'Recovery/WinRE Partition' }
+                        FileSystem  = [string]$picked.FileSystem
+                        SizeMB      = [math]::Round($picked.Capacity / 1MB, 1)
+                        FreeMB      = [math]::Round($picked.FreeSpace / 1MB, 1)
+                        DriveLetter = [string]$picked.DriveLetter
+                        EfiFreeMB   = if ($efiVol) { [math]::Round($efiVol.FreeSpace / 1MB, 1) } else { $null }
                     }
                 }
             } catch {}
@@ -1485,7 +1608,8 @@ function Get-WUTDefaultProviders {
         GetHotFixes = {
             if (-not $isWin) { return @() }
             try {
-                return @(Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | Select-Object -First 25 | ForEach-Object {
+                # Return ALL installed hotfixes (never truncate — 2012 R2 SHA-2 KBs from 2019 must remain visible!)
+                return @(Get-HotFix -ErrorAction SilentlyContinue | Sort-Object InstalledOn -Descending | ForEach-Object {
                     [PSCustomObject]@{
                         HotFixID    = [string]$_.HotFixID
                         Description = [string]$_.Description
@@ -1538,6 +1662,47 @@ function Get-WUTDefaultProviders {
                 BypassList  = $parsed.BypassList
                 AutoConfig  = Invoke-WUTSanitizeProxyUrl -Value $parsed.AutoConfig
                 AutoDetect  = $parsed.AutoDetect
+            }
+        }
+
+        GetPacContent = {
+            param([string]$Url, [int]$TimeoutSeconds = 8, [int]$MaxBytes = 262144)
+            $resp = $null
+            $rStream = $null
+            $ms = $null
+            try {
+                $req = [System.Net.HttpWebRequest]::Create($Url)
+                $req.Method = 'GET'
+                $req.Timeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+                $req.ReadWriteTimeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+                $req.Proxy = $null
+                $req.AllowAutoRedirect = $true
+                $req.UserAgent = 'WU-T/1.1'
+                $resp = $req.GetResponse()
+                $code = [int]$resp.StatusCode
+                $rStream = $resp.GetResponseStream()
+                $ms = New-Object System.IO.MemoryStream
+                $buf = New-Object byte[] 4096
+                while ($ms.Length -lt $MaxBytes) {
+                    $take = [Math]::Min($buf.Length, ($MaxBytes - [int]$ms.Length))
+                    $n = $rStream.Read($buf, 0, $take)
+                    if ($n -le 0) { break }
+                    $ms.Write($buf, 0, $n)
+                }
+                $body = [System.Text.Encoding]::UTF8.GetString($ms.GetBuffer(), 0, [int]$ms.Length)
+                return [PSCustomObject]@{ Reachable = ($code -ge 200 -and $code -lt 400); HttpStatus = $code; Body = $body; Error = '' }
+            } catch [System.Net.WebException] {
+                $code = 0
+                if ($_.Exception.Response) {
+                    try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+                }
+                return [PSCustomObject]@{ Reachable = $false; HttpStatus = $code; Body = ''; Error = $_.Exception.Message }
+            } catch {
+                return [PSCustomObject]@{ Reachable = $false; HttpStatus = 0; Body = ''; Error = $_.Exception.Message }
+            } finally {
+                if ($null -ne $ms) { try { $ms.Dispose() } catch {} }
+                if ($null -ne $rStream) { try { $rStream.Dispose() } catch {} }
+                if ($null -ne $resp) { try { $resp.Close() } catch {} }
             }
         }
 
@@ -1609,14 +1774,28 @@ function Get-WUTDefaultProviders {
 
         GetDirectorySize = {
             param([string]$Path)
-            if (-not (Test-Path -LiteralPath $Path)) { return 0 }
+            if (-not (Test-Path -LiteralPath $Path)) { return [int64]0 }
+            [int64]$total = 0
+            $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
             try {
-                $measure = Get-ChildItem -LiteralPath $Path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum
-                if ($null -eq $measure -or $null -eq $measure.Sum) { return 0 }
-                return [int64]$measure.Sum
+                $stack.Push((New-Object System.IO.DirectoryInfo($Path)))
+                while ($stack.Count -gt 0) {
+                    $dir = $stack.Pop()
+                    try {
+                        foreach ($fi in $dir.EnumerateFiles()) {
+                            $total += $fi.Length
+                        }
+                    } catch {}
+                    try {
+                        foreach ($sub in $dir.EnumerateDirectories()) {
+                            $stack.Push($sub)
+                        }
+                    } catch {}
+                }
             } catch {
-                return 0
+                return [int64]0
             }
+            return $total
         }
 
         ResolveDns = {
@@ -1729,14 +1908,44 @@ function Get-WUTDefaultProviders {
                 $cfgObj = @{ Endpoints = $Endpoints; ProxyServer = $ProxyServer; BypassList = $BypassList }
                 ($cfgObj | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $cfgPath -Encoding UTF8
 
-                # Minimal self-contained probe executed as NT AUTHORITY\SYSTEM
+                # Minimal self-contained probe executed as NT AUTHORITY\SYSTEM honoring WinHTTP proxy + bypass list
                 $probeCode = @"
 `$ErrorActionPreference = 'Continue'
+function Resolve-ProbeProxy {
+    param([string]`$Url, [string]`$ProxyServer, [string]`$BypassList)
+    if ([string]::IsNullOrEmpty(`$ProxyServer)) { return '' }
+    `$uri = New-Object System.Uri(`$Url)
+    if (-not [string]::IsNullOrEmpty(`$BypassList)) {
+        `$hn = `$uri.Host.ToLowerInvariant()
+        foreach (`$rawEntry in (`$BypassList -split '[;,\s]+')) {
+            `$e = `$rawEntry.Trim().ToLowerInvariant()
+            if ([string]::IsNullOrEmpty(`$e)) { continue }
+            if (`$e -eq '<local>' -and (`$hn -notmatch '\.')) { return '' }
+            if (`$e -eq '*') { return '' }
+            `$eh = (`$e -replace '^https?://', '') -replace ':\d+$', ''
+            `$wc = '^' + [regex]::Escape(`$eh).Replace('\*', '.*') + '$'
+            if (`$hn -match `$wc) { return '' }
+            if (`$eh.StartsWith('.') -and `$hn.EndsWith(`$eh)) { return '' }
+        }
+    }
+    `$sel = `$ProxyServer.Trim()
+    if (`$sel -match '=') {
+        `$m = @{}
+        foreach (`$pt in (`$sel -split ';')) {
+            if (`$pt -match '^\s*([^=]+)=(.+)$') { `$m[`$Matches[1].Trim().ToLowerInvariant()] = `$Matches[2].Trim() }
+        }
+        `$sc = `$uri.Scheme.ToLowerInvariant()
+        if (`$m.ContainsKey(`$sc)) { `$sel = `$m[`$sc] } elseif (`$m.ContainsKey('http')) { `$sel = `$m['http'] } else { return '' }
+    }
+    if (`$sel -notmatch '^[a-zA-Z][a-zA-Z0-9+\-.]*://') { `$sel = 'http://' + `$sel }
+    return `$sel
+}
 `$cfg = Get-Content -LiteralPath '$cfgPath' -Raw -Encoding UTF8 | ConvertFrom-Json
 `$results = @()
 foreach (`$ep in `$cfg.Endpoints) {
     `$status = 'Pass'
     `$httpCode = 0
+    `$rangeSupported = `$null
     `$err = ''
     `$proxyAuth = `$false
     `$sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1745,9 +1954,18 @@ foreach (`$ep in `$cfg.Endpoints) {
         `$req.Method = if (`$ep.CheckRange) { 'GET' } else { 'HEAD' }
         if (`$ep.CheckRange) { `$req.AddRange(0, 1023) }
         `$req.Timeout = 10000
-        `$req.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        `$effProxy = Resolve-ProbeProxy -Url `$ep.Url -ProxyServer ([string]`$cfg.ProxyServer) -BypassList ([string]`$cfg.BypassList)
+        if (-not [string]::IsNullOrEmpty(`$effProxy)) {
+            `$req.Proxy = New-Object System.Net.WebProxy(`$effProxy)
+        } else {
+            `$req.Proxy = [System.Net.WebRequest]::GetSystemWebProxy()
+        }
         `$resp = `$req.GetResponse()
         `$httpCode = [int]`$resp.StatusCode
+        if (`$ep.CheckRange) {
+            if (`$httpCode -eq 206) { `$rangeSupported = `$true }
+            elseif (`$httpCode -eq 200) { `$rangeSupported = `$false; `$status = 'Fail' }
+        }
         `$resp.Close()
     } catch [System.Net.WebException] {
         if (`$_.Exception.Response) {
@@ -1768,6 +1986,7 @@ foreach (`$ep in `$cfg.Endpoints) {
         Url = `$ep.Url
         Purpose = `$ep.Purpose
         HttpStatus = `$httpCode
+        RangeSupported = `$rangeSupported
         ProxyAuthRequired = `$proxyAuth
         Status = `$status
         LatencyMs = [int]`$sw.ElapsedMilliseconds
@@ -1878,6 +2097,68 @@ foreach (`$ep in `$cfg.Endpoints) {
     return $bound
 }
 #endregion === Core/Providers.ps1 ===
+
+#region === Core/Pipeline.ps1 ===
+# WU-T Shared Diagnostic Pipeline & Report Orchestration (single source of truth)
+
+function Invoke-WUTDiagnosticPipeline {
+    param(
+        [hashtable]$Options = @{},
+        [hashtable]$Providers = $null
+    )
+
+    $ctx = New-WUTContext -Options $Options -Providers $Providers
+    Invoke-WUTDiagSystemAndOS -Context $ctx
+    Invoke-WUTDiagPolicyAndWSUS -Context $ctx
+    Invoke-WUTDiagProxyAndNetwork -Context $ctx
+    Invoke-WUTDiagEndpointAndTLS -Context $ctx
+    Invoke-WUTDiagServicesAndBITS -Context $ctx
+    Invoke-WUTDiagStorageAndServicing -Context $ctx
+    Invoke-WUTDiagLogsAndHistory -Context $ctx
+    Invoke-WUTCorrelator -Context $ctx
+
+    $ctx._StartedTimer.Stop()
+    $ctx.DurationSeconds = $ctx._StartedTimer.Elapsed.TotalSeconds
+    $ctx.CompletedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    return $ctx
+}
+
+function Write-WUTAllReports {
+    param([Parameter(Mandatory = $true)][object]$Context)
+
+    if ($Context.Options.ConsoleOnly) { return @{} }
+
+    $safeHost = (Invoke-WUTRedactText -Context $Context -Text $Context.Hostname) -replace '[^a-zA-Z0-9_\-]', '_'
+    $reportDir = Join-Path $Context.Options.OutputPath ("${safeHost}_$($Context.RunId)")
+    if (-not (Test-Path -LiteralPath $reportDir)) {
+        $null = New-Item -ItemType Directory -Path $reportDir -Force
+    }
+    $Context.ReportDirectory = $reportDir
+
+    $htmlPath = Join-Path $reportDir 'report.html'
+    $jsonPath = Join-Path $reportDir 'report.json'
+
+    $null = Write-WUTHtmlReport -Context $Context -FilePath $htmlPath
+    $null = Write-WUTJsonReport -Context $Context -FilePath $jsonPath
+
+    $Context.ReportFiles['HTML'] = $htmlPath
+    $Context.ReportFiles['JSON'] = $jsonPath
+
+    $escMd = New-WUTNetworkEscalationMarkdown -Context $Context
+    if (-not [string]::IsNullOrEmpty($escMd)) {
+        $escPath = Join-Path $reportDir 'Network-Escalation-Brief.md'
+        Set-Content -LiteralPath $escPath -Value $escMd -Encoding UTF8
+        $Context.ReportFiles['EscalationBrief'] = $escPath
+    }
+
+    if ($Context.Options.ExportBundle) {
+        $zipPath = Export-WUTSupportBundle -Context $Context -ReportDir $reportDir
+        $Context.ReportFiles['Bundle'] = $zipPath
+    }
+
+    return $Context.ReportFiles
+}
+#endregion === Core/Pipeline.ps1 ===
 
 #region === Diagnostics/01-SystemAndOS.ps1 ===
 # WU-T Diagnostic Module 01: System, OS, Legacy TLS 1.2 / SHA-2, and Time Sync
@@ -2017,7 +2298,7 @@ function Invoke-WUTDiagSystemAndOS {
 
     # Check 4: Server 2012 R2 SHA-2 Code Signing prerequisites (KB4474419 / KB4490628)
     if ($state.IsServer2012R2) {
-        $hotfixes = @(& $p.GetHotFixes)
+        $hotfixes = @(Get-WUTHotFixesCached -Context $Context)
         $ids = @($hotfixes | ForEach-Object { ([string]$_.HotFixID).ToUpperInvariant() })
         $state.Sha2Kb4474419 = ($ids -contains 'KB4474419')
         $state.Sha2Kb4490628 = ($ids -contains 'KB4490628')
@@ -2408,17 +2689,34 @@ function Invoke-WUTDiagProxyAndNetwork {
         else { '' }
     $pacReachable = $null
     $pacProxies = @()
+    $pacEmpty = $false
     $pacError = ''
     if (-not [string]::IsNullOrEmpty($pacUrl)) {
-        $pacProbe = & $p.InvokeEndpointProbe -Profile 'Current' -EndpointName 'PAC-AutoConfig' -Url $pacUrl `
-            -Purpose 'Proxy PAC File' -ProxyUrl '' -CheckRange $false -TimeoutSeconds 8 -ExpectedCorporateCA ''
-        $pacReachable = ($pacProbe.DnsResolved -and $pacProbe.TcpConnected -and $pacProbe.HttpStatus -ge 200 -and $pacProbe.HttpStatus -lt 400)
-        if (-not $pacReachable) {
-            $pacError = if ($pacProbe.ErrorDetail) { $pacProbe.ErrorDetail } else { "HTTP $($pacProbe.HttpStatus)" }
-        }
-        if ($pacProbe.RawHeaders -and $pacProbe.RawHeaders.ContainsKey('X-Mock-PacBody')) {
-            $dirs = Get-WUTPacDirectives -PacContent ([string]$pacProbe.RawHeaders['X-Mock-PacBody'])
-            $pacProxies = @($dirs.Proxies)
+        if ($p.ContainsKey('GetPacContent') -and $null -ne $p.GetPacContent) {
+            $pacResp = & $p.GetPacContent -Url $pacUrl -TimeoutSeconds 8 -MaxBytes 262144
+            $pacReachable = [bool]$pacResp.Reachable
+            if ($pacReachable) {
+                $pacBody = [string]$pacResp.Body
+                if ([string]::IsNullOrWhiteSpace($pacBody)) {
+                    $pacEmpty = $true
+                } else {
+                    $dirs = Get-WUTPacDirectives -PacContent $pacBody
+                    $pacProxies = @($dirs.Proxies)
+                }
+            } else {
+                $pacError = if ($pacResp.Error) { [string]$pacResp.Error } else { "HTTP $($pacResp.HttpStatus)" }
+            }
+        } else {
+            $pacProbe = & $p.InvokeEndpointProbe -Profile 'Current' -EndpointName 'PAC-AutoConfig' -Url $pacUrl `
+                -Purpose 'Proxy PAC File' -ProxyUrl '' -CheckRange $false -TimeoutSeconds 8 -ExpectedCorporateCA ''
+            $pacReachable = ($pacProbe.DnsResolved -and $pacProbe.TcpConnected -and $pacProbe.HttpStatus -ge 200 -and $pacProbe.HttpStatus -lt 400)
+            if (-not $pacReachable) {
+                $pacError = if ($pacProbe.ErrorDetail) { $pacProbe.ErrorDetail } else { "HTTP $($pacProbe.HttpStatus)" }
+            }
+            if ($pacProbe.RawHeaders -and $pacProbe.RawHeaders.ContainsKey('X-Mock-PacBody')) {
+                $dirs = Get-WUTPacDirectives -PacContent ([string]$pacProbe.RawHeaders['X-Mock-PacBody'])
+                $pacProxies = @($dirs.Proxies)
+            }
         }
     }
 
@@ -2535,7 +2833,12 @@ function Invoke-WUTDiagProxyAndNetwork {
     }
 
     if (-not [string]::IsNullOrEmpty($pacUrl)) {
-        if ($pacReachable) {
+        if ($pacReachable -and $pacEmpty) {
+            Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'PRX-006' -Category 'Proxy' `
+                -Name 'PAC Auto-Config Script Reachability' -Status 'Warning' `
+                -Summary "PAC script returned HTTP 2xx but body was empty: $pacUrl" `
+                -Evidence @{ PacUrl = $pacUrl } -RemediationIds @('REM-WINHTTP-SET', 'REM-WINHTTP-RESET'))
+        } elseif ($pacReachable) {
             $pacNote = "PAC script reachable: $pacUrl"
             if ($pacProxies.Count -gt 0) { $pacNote += " (discovered proxies: $($pacProxies -join ', '))" }
             Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'PRX-006' -Category 'Proxy' `
@@ -2587,7 +2890,7 @@ function Invoke-WUTDiagProxyAndNetwork {
 #endregion === Diagnostics/03-ProxyAndNetwork.ps1 ===
 
 #region === Diagnostics/04-EndpointAndTLS.ps1 ===
-# WU-T Diagnostic Module 04: Live Endpoint Matrix, A/B Proxy Comparison, TLS/MITM & SYSTEM Probe
+# WU-T Diagnostic Module 04: Live Endpoint Matrix, Dead-Proxy Short-Circuit, Parallel Probing, A/B Proxy Comparison, TLS/MITM & SYSTEM Probe
 
 function Get-WUTTargetEndpointMatrix {
     param([Parameter(Mandatory = $true)][object]$Context)
@@ -2643,6 +2946,136 @@ function Get-WUTTargetEndpointMatrix {
     return @($targets.ToArray())
 }
 
+function Invoke-WUTEndpointProbeBatch {
+    param(
+        [Parameter(Mandatory = $true)][object]$Context,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][array]$Items,
+        [int]$TimeoutSeconds = 15,
+        [string]$ExpectedCorporateCA = '',
+        [int]$MaxConcurrency = 6
+    )
+
+    if ($null -eq $Items -or $Items.Count -eq 0) { return @() }
+    $p = $Context.Providers
+    $results = New-Object System.Collections.Generic.List[object]
+
+    # Pre-flight dead-proxy check per distinct non-empty proxy host:port (avoids N x TimeoutSeconds hangs)
+    $deadProxyReasons = @{}
+    $remaining = New-Object System.Collections.Generic.List[object]
+    $seenProxies = @{}
+
+    foreach ($item in $Items) {
+        $px = [string]$item.ProxyUrl
+        $pxKey = ''
+        if (-not [string]::IsNullOrEmpty($px)) {
+            try {
+                $pu = New-Object System.Uri($px)
+                $pxKey = ($pu.Host.ToLowerInvariant() + ':' + $(if ($pu.Port -gt 0) { $pu.Port } else { 8080 }))
+            } catch {
+                $pxKey = $px.ToLowerInvariant()
+            }
+        }
+
+        if (-not [string]::IsNullOrEmpty($pxKey) -and $deadProxyReasons.ContainsKey($pxKey)) {
+            $reason = $deadProxyReasons[$pxKey]
+            $results.Add((New-WUTEndpointResult -Profile $Profile -Endpoint $item.Target.Name -Url $item.Target.Url `
+                -Purpose $item.Target.Purpose -ProxyUsed (Invoke-WUTSanitizeProxyUrl -Value $px) `
+                -DnsResolved $false -TcpConnected $false -LatencyMs 0 -Status 'Critical' `
+                -ErrorDetail "Short-circuited: proxy $pxKey unreachable ($reason)"))
+            continue
+        }
+
+        if (-not [string]::IsNullOrEmpty($pxKey) -and -not $seenProxies.ContainsKey($pxKey)) {
+            $seenProxies[$pxKey] = $true
+            $firstRes = & $p.InvokeEndpointProbe -Profile $Profile -EndpointName $item.Target.Name -Url $item.Target.Url `
+                -Purpose $item.Target.Purpose -ProxyUrl $px -CheckRange ([bool]$item.Target.CheckRange) `
+                -TimeoutSeconds $TimeoutSeconds -ExpectedCorporateCA $ExpectedCorporateCA
+            $results.Add($firstRes)
+            if ((-not $firstRes.DnsResolved) -or (-not $firstRes.TcpConnected)) {
+                $deadProxyReasons[$pxKey] = if ($firstRes.ErrorDetail) { $firstRes.ErrorDetail } else { 'DNS/TCP failure' }
+            }
+            continue
+        }
+
+        $remaining.Add($item)
+    }
+
+    if ($remaining.Count -eq 0) {
+        return @($results.ToArray())
+    }
+
+    # Use RunspacePool parallelism ONLY when using the real default provider in FullLanguage mode
+    $canParallel = [bool]$Context.IsDefaultProviders -and (-not $Context.Options.NoParallel) -and ($Context.LanguageMode -eq 'FullLanguage') -and ($remaining.Count -gt 1)
+    if ($canParallel) {
+        $pool = $null
+        $jobs = New-Object System.Collections.Generic.List[object]
+        try {
+            $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+            foreach ($fnName in @('New-WUTEndpointResult', 'Invoke-WUTSanitizeProxyUrl', 'Test-WUTKnownSslInspectionIssuer', 'Read-WUTHttpHeaderBlock', 'Invoke-WUTRawEndpointProbe')) {
+                $cmd = Get-Command -Name $fnName -CommandType Function -ErrorAction SilentlyContinue
+                if ($null -ne $cmd) {
+                    $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry($fnName, $cmd.Definition)))
+                }
+            }
+            $pool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, [Math]::Min($MaxConcurrency, $remaining.Count), $iss, $Host)
+            $pool.Open()
+
+            $workerScript = {
+                param($Prof, $Name, $Url, $Purp, $Proxy, $ChkRange, $Tout, $ExpCA)
+                Invoke-WUTRawEndpointProbe -Profile $Prof -EndpointName $Name -Url $Url -Purpose $Purp `
+                    -ProxyUrl $Proxy -CheckRange $ChkRange -TimeoutSeconds $Tout -ExpectedCorporateCA $ExpCA
+            }
+
+            foreach ($item in $remaining) {
+                $ps = [PowerShell]::Create()
+                $ps.RunspacePool = $pool
+                $null = $ps.AddScript($workerScript).
+                    AddArgument($Profile).
+                    AddArgument([string]$item.Target.Name).
+                    AddArgument([string]$item.Target.Url).
+                    AddArgument([string]$item.Target.Purpose).
+                    AddArgument([string]$item.ProxyUrl).
+                    AddArgument([bool]$item.Target.CheckRange).
+                    AddArgument($TimeoutSeconds).
+                    AddArgument($ExpectedCorporateCA)
+                $jobs.Add([PSCustomObject]@{ PS = $ps; Handle = $ps.BeginInvoke(); Item = $item })
+            }
+
+            foreach ($j in $jobs) {
+                try {
+                    $out = $j.PS.EndInvoke($j.Handle)
+                    foreach ($r in $out) {
+                        if ($null -ne $r) { $results.Add($r) }
+                    }
+                } catch {
+                    $results.Add((New-WUTEndpointResult -Profile $Profile -Endpoint $j.Item.Target.Name -Url $j.Item.Target.Url `
+                        -Purpose $j.Item.Target.Purpose -ProxyUsed (Invoke-WUTSanitizeProxyUrl -Value ([string]$j.Item.ProxyUrl)) `
+                        -Status 'Critical' -ErrorDetail "Parallel probe error: $($_.Exception.Message)"))
+                } finally {
+                    $j.PS.Dispose()
+                }
+            }
+            return @($results.ToArray())
+        } catch {
+            # Graceful fallback to sequential execution if runspace creation fails under hardened policy
+            foreach ($j in $jobs) { try { $j.PS.Dispose() } catch {} }
+        } finally {
+            if ($null -ne $pool) { try { $pool.Close(); $pool.Dispose() } catch {} }
+        }
+    }
+
+    # Sequential execution path (mocks, -NoParallel, Constrained Language Mode, or single item)
+    foreach ($item in $remaining) {
+        $res = & $p.InvokeEndpointProbe -Profile $Profile -EndpointName $item.Target.Name -Url $item.Target.Url `
+            -Purpose $item.Target.Purpose -ProxyUrl $item.ProxyUrl -CheckRange ([bool]$item.Target.CheckRange) `
+            -TimeoutSeconds $TimeoutSeconds -ExpectedCorporateCA $ExpectedCorporateCA
+        $results.Add($res)
+    }
+
+    return @($results.ToArray())
+}
+
 function Invoke-WUTDiagEndpointAndTLS {
     param([Parameter(Mandatory = $true)][object]$Context)
 
@@ -2654,29 +3087,36 @@ function Invoke-WUTDiagEndpointAndTLS {
     $curWinHttpBypass = if ($Context.ProxyState) { [string]$Context.ProxyState.WinHttpBypass } else { '' }
 
     # Profile 1: Current (effective WinHTTP proxy per target URL respecting bypass list)
-    foreach ($t in $targets) {
-        $effProxy = Resolve-WUTProxyForUrl -Url $t.Url -ProxyServer $curWinHttpProxy -BypassList $curWinHttpBypass
-        $res = & $p.InvokeEndpointProbe -Profile 'Current' -EndpointName $t.Name -Url $t.Url -Purpose $t.Purpose `
-            -ProxyUrl $effProxy -CheckRange ([bool]$t.CheckRange) -TimeoutSeconds $timeoutSec -ExpectedCorporateCA $expectedCA
+    $curItems = @($targets | ForEach-Object {
+        [PSCustomObject]@{
+            Target   = $_
+            ProxyUrl = (Resolve-WUTProxyForUrl -Url $_.Url -ProxyServer $curWinHttpProxy -BypassList $curWinHttpBypass)
+        }
+    })
+    foreach ($res in (Invoke-WUTEndpointProbeBatch -Context $Context -Profile 'Current' -Items $curItems -TimeoutSeconds $timeoutSec -ExpectedCorporateCA $expectedCA)) {
         Add-WUTEndpointResult -Context $Context -Result $res
     }
 
     # Profile 2: A/B TestProxy (-TestProxy <url>)
     if (-not [string]::IsNullOrEmpty($Context.Options.TestProxyRaw)) {
         $tp = $Context.Options.TestProxyRaw
-        foreach ($t in $targets) {
-            $effProxy = Resolve-WUTProxyForUrl -Url $t.Url -ProxyServer $tp -BypassList ''
-            $res = & $p.InvokeEndpointProbe -Profile 'TestProxy' -EndpointName $t.Name -Url $t.Url -Purpose $t.Purpose `
-                -ProxyUrl $effProxy -CheckRange ([bool]$t.CheckRange) -TimeoutSeconds $timeoutSec -ExpectedCorporateCA $expectedCA
+        $tpItems = @($targets | ForEach-Object {
+            [PSCustomObject]@{
+                Target   = $_
+                ProxyUrl = (Resolve-WUTProxyForUrl -Url $_.Url -ProxyServer $tp -BypassList '')
+            }
+        })
+        foreach ($res in (Invoke-WUTEndpointProbeBatch -Context $Context -Profile 'TestProxy' -Items $tpItems -TimeoutSeconds $timeoutSec -ExpectedCorporateCA $expectedCA)) {
             Add-WUTEndpointResult -Context $Context -Result $res
         }
     }
 
     # Profile 3: A/B TestDirect (-TestDirect)
     if ($Context.Options.TestDirect) {
-        foreach ($t in $targets) {
-            $res = & $p.InvokeEndpointProbe -Profile 'TestDirect' -EndpointName $t.Name -Url $t.Url -Purpose $t.Purpose `
-                -ProxyUrl '' -CheckRange ([bool]$t.CheckRange) -TimeoutSeconds $timeoutSec -ExpectedCorporateCA $expectedCA
+        $tdItems = @($targets | ForEach-Object {
+            [PSCustomObject]@{ Target = $_; ProxyUrl = '' }
+        })
+        foreach ($res in (Invoke-WUTEndpointProbeBatch -Context $Context -Profile 'TestDirect' -Items $tdItems -TimeoutSeconds $timeoutSec -ExpectedCorporateCA $expectedCA)) {
             Add-WUTEndpointResult -Context $Context -Result $res
         }
     }
@@ -2692,11 +3132,12 @@ function Invoke-WUTDiagEndpointAndTLS {
                 $sysResults = @(& $p.InvokeSystemProbe -Endpoints $targets -ProxyServer $curWinHttpProxy -BypassList $curWinHttpBypass -TimeoutSeconds 60)
                 foreach ($sr in $sysResults) {
                     $statusVal = if ($sr.Status -in @('Pass', 'Warning', 'Fail', 'Critical', 'Skipped')) { [string]$sr.Status } else { 'Fail' }
+                    $rangeVal = if ($sr.PSObject.Properties['RangeSupported']) { $sr.RangeSupported } else { $null }
                     Add-WUTEndpointResult -Context $Context -Result (New-WUTEndpointResult -Profile 'System' `
                         -Endpoint ([string]$sr.Endpoint) -Url ([string]$sr.Url) -Purpose ([string]$sr.Purpose) `
                         -ProxyUsed $(if ($curWinHttpProxy) { Invoke-WUTSanitizeProxyUrl -Value $curWinHttpProxy } else { 'DIRECT' }) `
                         -DnsResolved $true -TcpConnected ($sr.HttpStatus -gt 0) -HttpStatus ([int]$sr.HttpStatus) `
-                        -ProxyAuthRequired ([bool]$sr.ProxyAuthRequired) -LatencyMs ([int]$sr.LatencyMs) `
+                        -RangeSupported $rangeVal -ProxyAuthRequired ([bool]$sr.ProxyAuthRequired) -LatencyMs ([int]$sr.LatencyMs) `
                         -Status $statusVal -ErrorDetail ([string]$sr.ErrorDetail))
                 }
                 $sys407 = @($sysResults | Where-Object { $_.ProxyAuthRequired -or $_.HttpStatus -eq 407 })
@@ -2728,6 +3169,14 @@ function Invoke-WUTDiagEndpointAndTLS {
     $auth407 = @($curResults | Where-Object { $_.ProxyAuthRequired -or $_.HttpStatus -eq 407 })
     $mitmUntrusted = @($curResults | Where-Object { $_.SslInspectionDetected -and (-not $_.RootCaTrusted -or $_.CertValid -eq $false) })
     $mitmTrusted = @($curResults | Where-Object { $_.SslInspectionDetected -and $_.RootCaTrusted -and $_.CertValid -ne $false })
+    $tlsInvalidNonMitm = @($curResults | Where-Object { $null -ne $_.CertValid -and $_.CertValid -eq $false -and -not $_.SslInspectionDetected })
+    $certExpiringSoon = @($curResults | Where-Object {
+        if ([string]::IsNullOrEmpty($_.CertNotAfter)) { return $false }
+        try {
+            $expDt = [datetime]::Parse($_.CertNotAfter, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+            return (($expDt - (Get-Date).ToUniversalTime()).TotalDays -le 30)
+        } catch { return $false }
+    })
     $rangeFailed = @($curResults | Where-Object { $_.RangeSupported -eq $false })
     $crlFailed = @($curResults | Where-Object { $_.Purpose -match 'Revocation' -and $_.Status -in @('Fail', 'Critical') })
     $wsusFailed = @($curResults | Where-Object { $_.Endpoint -like 'WSUS*' -and $_.Status -in @('Fail', 'Critical') })
@@ -2741,7 +3190,7 @@ function Invoke-WUTDiagEndpointAndTLS {
             -ErrorCodes @('0x8024401b', '0x80200056'))
     }
 
-    # Check NET-002: SSL Inspection / MITM
+    # Check NET-002: SSL Inspection / MITM / Non-MITM TLS Certificate Errors / Expiry
     if ($mitmUntrusted.Count -gt 0) {
         $vendors = @(($mitmUntrusted | ForEach-Object { $_.SslInspectionVendor } | Select-Object -Unique)) -join ', '
         $issuers = @(($mitmUntrusted | ForEach-Object { $_.CertIssuer } | Select-Object -Unique)) -join '; '
@@ -2750,6 +3199,17 @@ function Invoke-WUTDiagEndpointAndTLS {
             -Summary "Untrusted SSL-inspection MITM certificate detected ($vendors) on $($mitmUntrusted.Count) endpoint(s)." `
             -Details "Observed Issuer(s): $issuers. Install corporate Root CA in LocalMachine\Root or bypass SSL inspection for Windows Update endpoints." `
             -ErrorCodes @('0x80072f0d', '0x800b0109'))
+    } elseif ($tlsInvalidNonMitm.Count -gt 0) {
+        $eps = ($tlsInvalidNonMitm | ForEach-Object { "$($_.Endpoint) ($($_.ErrorDetail))" }) -join '; '
+        Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'NET-002' -Category 'Network/TLS' `
+            -Name 'TLS Certificate Validation' -Status 'Critical' `
+            -Summary "Invalid/untrusted TLS certificate on $($tlsInvalidNonMitm.Count) endpoint(s): $eps" `
+            -ErrorCodes @('0x80072f06', '0x80072f8f', '0x80072f0d'))
+    } elseif ($certExpiringSoon.Count -gt 0) {
+        $eps = ($certExpiringSoon | ForEach-Object { "$($_.Endpoint) (expires $($_.CertNotAfter))" }) -join '; '
+        Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'NET-002' -Category 'Network/TLS' `
+            -Name 'TLS Certificate Expiry' -Status 'Warning' `
+            -Summary "TLS certificate expiring within 30 days on $($certExpiringSoon.Count) endpoint(s): $eps")
     } elseif ($mitmTrusted.Count -gt 0) {
         $vendors = @(($mitmTrusted | ForEach-Object { $_.SslInspectionVendor } | Select-Object -Unique)) -join ', '
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'NET-002' -Category 'Network/TLS' `
@@ -2784,7 +3244,7 @@ function Invoke-WUTDiagEndpointAndTLS {
             -ErrorCodes @('0x80072f19', '0x80092013'))
     }
 
-    # Check NET-005: Overall Endpoint Matrix Status
+    # Check NET-005 / NET-006: Overall Endpoint Matrix Status
     if ($wsusFailed.Count -gt 0) {
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'NET-005' -Category 'Network/TLS' `
             -Name 'WSUS Endpoint Reachability' -Status 'Critical' `
@@ -2795,28 +3255,39 @@ function Invoke-WUTDiagEndpointAndTLS {
             -Name 'Microsoft Update Endpoint Reachability' -Status 'Critical' `
             -Summary "$($muFailed.Count) Microsoft Update endpoint(s) failed: $(($muFailed | ForEach-Object { "$($_.Endpoint) [$($_.HttpStatus)]" }) -join ', ').")
     }
-    if ($wsusFailed.Count -eq 0 -and $muFailed.Count -eq 0 -and $auth407.Count -eq 0 -and $mitmUntrusted.Count -eq 0 -and $rangeFailed.Count -eq 0) {
+    if ($wsusFailed.Count -eq 0 -and $muFailed.Count -eq 0 -and $auth407.Count -eq 0 -and $mitmUntrusted.Count -eq 0 -and $tlsInvalidNonMitm.Count -eq 0 -and $rangeFailed.Count -eq 0) {
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'NET-006' -Category 'Network/TLS' `
             -Name 'Endpoint Reachability Matrix' -Status 'Pass' `
             -Summary "All $($curResults.Count) target endpoint(s) passed reachability checks.")
     }
 
     # Check NET-AB: A/B comparison summary if alternate proxy or direct was tested
+    $abList = @()
     foreach ($altProfile in @('TestProxy', 'TestDirect')) {
         $altRes = @($Context.EndpointResults | Where-Object { $_.Profile -eq $altProfile })
         if ($altRes.Count -gt 0) {
             $curPass = @($curResults | Where-Object { $_.Status -in @('Pass', 'Warning') }).Count
             $altPass = @($altRes | Where-Object { $_.Status -in @('Pass', 'Warning') }).Count
-            $abStatus = if ($altPass -gt $curPass) { 'Info' } else { 'Info' }
+            $abImproved = ($altPass -gt $curPass)
+            $abStatus = if ($abImproved) { 'Pass' } else { 'Info' }
             $abSummary = "$altProfile passed $altPass/$($altRes.Count) endpoints vs Current $curPass/$($curResults.Count)."
-            if ($altPass -gt $curPass) {
-                $abSummary += " Alternate path resolves connectivity issues!"
+            if ($abImproved) {
+                $abSummary += ' Alternate path resolves connectivity issues!'
+            }
+            $abList += [PSCustomObject]@{
+                Profile      = $altProfile
+                CurrentPass  = $curPass
+                AltPass      = $altPass
+                Total        = $altRes.Count
+                Improved     = $abImproved
+                Summary      = $abSummary
             }
             Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId "NET-AB-$altProfile" -Category 'Network/TLS' `
                 -Name "A/B Comparison ($altProfile vs Current)" -Status $abStatus -Summary $abSummary `
-                -Evidence @{ CurrentPass = $curPass; AltPass = $altPass; Total = $altRes.Count })
+                -Evidence @{ CurrentPass = $curPass; AltPass = $altPass; Total = $altRes.Count; Improved = $abImproved })
         }
     }
+    $Context.ABSummary = $abList
 }
 #endregion === Diagnostics/04-EndpointAndTLS.ps1 ===
 
@@ -2840,8 +3311,14 @@ function Invoke-WUTDiagServicesAndBITS {
     $serviceSnapshots = @()
     $sddlWarnings = @()
 
+    $serviceMap = @{}
+    if ($p.ContainsKey('GetServicesInfo') -and $null -ne $p.GetServicesInfo) {
+        $fetched = & $p.GetServicesInfo $requiredServices
+        if ($null -ne $fetched) { $serviceMap = $fetched }
+    }
+
     foreach ($svcName in $requiredServices) {
-        $info = & $p.GetServiceInfo $svcName
+        $info = if ($serviceMap.ContainsKey($svcName)) { $serviceMap[$svcName] } else { & $p.GetServiceInfo $svcName }
         if ($null -eq $info) {
             if ($svcName -in @('wuauserv', 'bits', 'cryptsvc', 'trustedinstaller')) {
                 $stoppedCritical += "$svcName (missing)"
@@ -3102,7 +3579,7 @@ function Invoke-WUTDiagStorageAndServicing {
     }
 
     # Check 6: Patch Freshness / Recent HotFixes
-    $hotfixes = @(& $p.GetHotFixes)
+    $hotfixes = @(Get-WUTHotFixesCached -Context $Context)
     $maxDays = if ($Context.Baseline) { [int]$Context.Baseline.MaxDaysSinceLastUpdate } else { 90 }
     $latestDate = $null
     $latestKb = ''
@@ -3479,6 +3956,19 @@ function Invoke-WUTCorrelator {
         & $markCovered @('0x8024402f', '0x80072efe')
     }
 
+    # 2b. RC-TLS-CERT-INVALID: Non-MITM invalid/expired/CN-mismatch TLS certificate (including HTTPS WSUS)
+    $tlsBadNonMitm = @($curEndpoints | Where-Object { $null -ne $_.CertValid -and $_.CertValid -eq $false -and -not $_.SslInspectionDetected })
+    if ($tlsBadNonMitm.Count -gt 0) {
+        $ev = @($tlsBadNonMitm | ForEach-Object { "$($_.Endpoint): $($_.ErrorDetail) (Issuer=$($_.CertIssuer), NotAfter=$($_.CertNotAfter))" })
+        $findings.Add((New-WUTRootCause -Id 'RC-TLS-CERT-INVALID' -Title 'Invalid, Expired, or Untrusted TLS Certificate' `
+            -Severity 'Critical' -Confidence 95 -Category 'TLS/SSL' `
+            -Explanation 'An HTTPS endpoint (such as an internal HTTPS WSUS server or Microsoft Update host) presented a certificate that failed validation (expired, hostname/CN mismatch, or untrusted chain).' `
+            -Evidence $ev -ErrorCodes @(Get-WUTDecodedSubset -Context $Context -Codes @('0x80072f06', '0x80072f8f', '0x80072f0d')) `
+            -RequiresExternalTeam $true `
+            -ExternalTeamAction 'Renew/fix the TLS certificate on the WSUS server or verify corporate/root CA trust and system clock on this server.'))
+        & $markCovered @('0x80072f06', '0x80072f8f', '0x80072f0d')
+    }
+
     # 3. RC-PROXY-CDN-BLOCK: HTTP Range (206) stripped / CDN download block
     $rangeBad = @($curEndpoints | Where-Object { $null -ne $_.RangeSupported -and $_.RangeSupported -eq $false })
     $errRange = Test-WUTHasErrorCode -Context $Context -Codes @('0x80200013', '0x80200014', '0x80200011', '0x80246002')
@@ -3779,16 +4269,28 @@ function Invoke-WUTCorrelator {
         if ($pol -and -not [string]::IsNullOrEmpty($pol.WUServer)) {
             $requiredUrls += "$($pol.WUServer) (Internal WSUS - bypass proxy)"
         }
+        $sysDelta = @()
+        if ($sysEndpoints.Count -gt 0) {
+            $sysBadCount = @($sysEndpoints | Where-Object { $_.Status -in @('Fail', 'Critical') }).Count
+            $sys407Count = @($sysEndpoints | Where-Object { $_.ProxyAuthRequired -or $_.HttpStatus -eq 407 }).Count
+            $sysDelta += "NT AUTHORITY\SYSTEM probe: $sysBadCount/$($sysEndpoints.Count) failed ($sys407Count hit HTTP 407)."
+        }
+        $abEvidence = @()
+        if ($Context.ABSummary -and $Context.ABSummary.Count -gt 0) {
+            foreach ($ab in $Context.ABSummary) {
+                $abEvidence += $ab.Summary
+            }
+        }
         $Context.NetworkEscalation = [PSCustomObject]@{
-            Required         = $true
-            Hostname         = $Context.Hostname
-            Domain           = $Context.Domain
-            GeneratedAtUtc   = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-            UpdateMode       = $Context.DetectedMode
-            WinHttpProxy     = if ($prx) { $prx.WinHttpProxy } else { '' }
-            WinHttpBypass    = if ($prx) { $prx.WinHttpBypass } else { '' }
-            Summary          = "External network/proxy/firewall or WSUS server action required for $($extFindings.Count) finding(s)."
-            Findings         = @($extFindings | ForEach-Object {
+            Required          = $true
+            Hostname          = $Context.Hostname
+            Domain            = $Context.Domain
+            GeneratedAtUtc    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            UpdateMode        = $Context.DetectedMode
+            WinHttpProxy      = if ($prx) { $prx.WinHttpProxy } else { '' }
+            WinHttpBypass     = if ($prx) { $prx.WinHttpBypass } else { '' }
+            Summary           = "External network/proxy/firewall or WSUS server action required for $($extFindings.Count) finding(s)."
+            Findings          = @($extFindings | ForEach-Object {
                 [PSCustomObject]@{
                     Id                 = $_.Id
                     Title              = $_.Title
@@ -3797,7 +4299,9 @@ function Invoke-WUTCorrelator {
                     Evidence           = $_.Evidence
                 }
             })
-            BlockedEndpoints = $blockedEndpoints
+            BlockedEndpoints  = $blockedEndpoints
+            ABComparisons     = $abEvidence
+            SystemDelta       = $sysDelta
             RequiredAllowList = $requiredUrls
         }
     } else {
@@ -3901,7 +4405,7 @@ function Get-WUTRemediationCatalog {
 
         (New-WUTRemediationAction -Id 'REM-WINHTTP-BYPASS-WSUS' -Title 'Add WSUS Server to WinHTTP Bypass List' -RiskTier 'Low' -Category 'Proxy/WSUS' `
             -Description "Appends '$wsusHost' to the existing WinHTTP proxy bypass list while preserving all current proxy settings." `
-            -ManualCommand "netsh winhttp set proxy proxy-server=`"$targetProxyDisplay`" bypass-list=`"$curBypass;$wsusHost`"" `
+            -ManualCommand "netsh winhttp set proxy proxy-server=`"$(if ($Context -and $Context.ProxyState -and $Context.ProxyState.WinHttpProxy) { Invoke-WUTSanitizeProxyUrl -Value $Context.ProxyState.WinHttpProxy } else { $targetProxyDisplay })`" bypass-list=`"$curBypass;$wsusHost`"" `
             -BackupDescription 'Exports current netsh winhttp show proxy output to winhttp-backup.txt.' `
             -RequiresReboot $false `
             -Execute {
@@ -4004,28 +4508,42 @@ function Get-WUTRemediationCatalog {
                 return [PSCustomObject]@{ Ok = $ok; Message = "WinHTTP access type is now $($wh.AccessType)." }
             }),
 
-        (New-WUTRemediationAction -Id 'REM-WUCACHE-RESET' -Title 'Reset SoftwareDistribution & catroot2 Update Caches' -RiskTier 'Medium' -Category 'Cache' `
-            -Description 'Stops wuauserv/bits/cryptsvc, renames SoftwareDistribution and catroot2 with timestamped .bak suffix, and restarts services.' `
-            -ManualCommand 'Stop-Service wuauserv,bits,cryptsvc -Force; Rename-Item C:\Windows\SoftwareDistribution SoftwareDistribution.bak; Rename-Item C:\Windows\System32\catroot2 catroot2.bak; Start-Service cryptsvc,bits,wuauserv' `
-            -BackupDescription 'Renames existing folders with .bak timestamp (reversible).' `
+        (New-WUTRemediationAction -Id 'REM-WUCACHE-RESET' -Title 'Reset SoftwareDistribution, catroot2 & BITS Queue DB' -RiskTier 'Medium' -Category 'Cache' `
+            -Description 'Stops usosvc/wuauserv/bits/cryptsvc/msiserver, renames SoftwareDistribution, catroot2, and qmgr DB with timestamped .bak suffix, and restarts services in dependency order.' `
+            -ManualCommand 'Stop-Service usosvc,wuauserv,bits,cryptsvc,msiserver -Force; Rename-Item C:\Windows\SoftwareDistribution SoftwareDistribution.bak; Rename-Item C:\Windows\System32\catroot2 catroot2.bak; Start-Service cryptsvc,bits,wuauserv,usosvc' `
+            -BackupDescription 'Renames existing folders/DB with .bak timestamp (reversible).' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
                 $stamp = (Get-Date).ToString('yyyyMMddHHmmss')
+                $isLegacy = ($ctx.OSInfo -and $ctx.OSInfo.IsServer2012R2)
+                if (-not $isLegacy) {
+                    $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop usosvc' -TimeoutSeconds 30
+                }
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop wuauserv' -TimeoutSeconds 30
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop bits' -TimeoutSeconds 30
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop cryptsvc' -TimeoutSeconds 30
+                $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop msiserver' -TimeoutSeconds 30
                 if (& $p.TestFilePath 'C:\Windows\SoftwareDistribution') {
                     & $p.RenamePath -Path 'C:\Windows\SoftwareDistribution' -NewName "SoftwareDistribution.bak.$stamp"
                 }
                 if (& $p.TestFilePath 'C:\Windows\System32\catroot2') {
                     & $p.RenamePath -Path 'C:\Windows\System32\catroot2' -NewName "catroot2.bak.$stamp"
                 }
+                foreach ($qmgr in @('C:\ProgramData\Microsoft\Network\Downloader\qmgr.db', 'C:\ProgramData\Microsoft\Network\Downloader\qmgr0.dat', 'C:\ProgramData\Microsoft\Network\Downloader\qmgr1.dat')) {
+                    if (& $p.TestFilePath $qmgr) {
+                        $leaf = Split-Path -Leaf $qmgr
+                        & $p.RenamePath -Path $qmgr -NewName "${leaf}.bak.$stamp"
+                    }
+                }
                 & $p.RestartOrStartService -Name 'cryptsvc' -StartupType ''
                 & $p.RestartOrStartService -Name 'bits' -StartupType ''
                 & $p.RestartOrStartService -Name 'wuauserv' -StartupType ''
-                return "Renamed SoftwareDistribution and catroot2 with suffix .bak.$stamp and restarted services."
+                if (-not $isLegacy) {
+                    & $p.RestartOrStartService -Name 'usosvc' -StartupType ''
+                }
+                return "Renamed SoftwareDistribution, catroot2, and present BITS DB with suffix .bak.$stamp and restarted services."
             } `
             -Verify {
                 param($ctx)
@@ -4036,8 +4554,8 @@ function Get-WUTRemediationCatalog {
             }),
 
         (New-WUTRemediationAction -Id 'REM-WSUS-RESETID' -Title 'Reset WSUS SusClientId & Trigger Re-Authorization' -RiskTier 'Medium' -Category 'WSUS' `
-            -Description 'Clears SusClientId/SusClientIdValidation registry values and triggers WSUS resetauthorization detection.' `
-            -ManualCommand 'Remove-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate -Name SusClientId,SusClientIdValidation -EA SilentlyContinue; Restart-Service wuauserv; wuauclt /resetauthorization /detectnow' `
+            -Description 'Clears SusClientId/SusClientIdValidation registry values and triggers WSUS resetauthorization + UsoClient StartScan (2016+).' `
+            -ManualCommand 'Remove-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate -Name SusClientId,SusClientIdValidation -EA SilentlyContinue; Restart-Service wuauserv; wuauclt /resetauthorization /detectnow; UsoClient StartScan' `
             -BackupDescription 'Exports current SusClientId values to wsus-id-backup.json.' `
             -RequiresReboot $false `
             -Execute {
@@ -4046,9 +4564,13 @@ function Get-WUTRemediationCatalog {
                 $reg = & $p.GetRegistryValues 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate'
                 if ($reg) { ($reg | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath (Join-Path $backupDir 'wsus-id-backup.json') -Encoding UTF8 }
                 & $p.SetRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate' -Name 'SusClientId' -Value '' -Type 'String'
+                & $p.SetRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate' -Name 'SusClientIdValidation' -Value '' -Type 'String'
                 & $p.RestartOrStartService -Name 'wuauserv' -StartupType ''
                 $null = & $p.InvokeProcess -FilePath 'wuauclt.exe' -Arguments '/resetauthorization /detectnow' -TimeoutSeconds 15
-                return 'Cleared SusClientId and triggered WSUS resetauthorization.'
+                if (-not ($ctx.OSInfo -and $ctx.OSInfo.IsServer2012R2)) {
+                    $null = & $p.InvokeProcess -FilePath 'UsoClient.exe' -Arguments 'StartScan' -TimeoutSeconds 15
+                }
+                return 'Cleared SusClientId & SusClientIdValidation and triggered WSUS re-authorization/scan.'
             } `
             -Verify {
                 param($ctx)
@@ -4528,6 +5050,22 @@ function New-WUTNetworkEscalationMarkdown {
         $null = $sb.AppendLine('')
     }
 
+    if (($ne.PSObject.Properties['ABComparisons'] -and $ne.ABComparisons.Count -gt 0) -or ($ne.PSObject.Properties['SystemDelta'] -and $ne.SystemDelta.Count -gt 0)) {
+        $null = $sb.AppendLine('## Comparative Probe Evidence (A/B Proxy & SYSTEM Context)')
+        $null = $sb.AppendLine('')
+        if ($ne.PSObject.Properties['ABComparisons']) {
+            foreach ($abLine in $ne.ABComparisons) {
+                $null = $sb.AppendLine("- **A/B Test:** $(& $esc $abLine)")
+            }
+        }
+        if ($ne.PSObject.Properties['SystemDelta']) {
+            foreach ($sdLine in $ne.SystemDelta) {
+                $null = $sb.AppendLine("- **SYSTEM Probe:** $(& $esc $sdLine)")
+            }
+        }
+        $null = $sb.AppendLine('')
+    }
+
     $null = $sb.AppendLine('## Required Windows Update Allow-List (No Proxy Auth / No SSL Inspection)')
     $null = $sb.AppendLine('')
     foreach ($u in $ne.RequiredAllowList) {
@@ -4980,8 +5518,18 @@ th{background:var(--surface2);font-size:12px;text-transform:uppercase;letter-spa
   var sInput=document.getElementById('checkSearch');
   if(sInput){sInput.addEventListener('input',filterChecks);}
   function copyText(txt,btn){
+    function markCopied(){btn.textContent='Copied!';setTimeout(function(){btn.textContent=btn.getAttribute('data-orig')||'Copy';},1200);}
+    function fallbackCopy(){
+      var ta=document.createElement('textarea');
+      ta.value=txt;ta.style.position='fixed';ta.style.left='-9999px';
+      document.body.appendChild(ta);ta.focus();ta.select();
+      try{if(document.execCommand('copy')){markCopied();}}catch(e){}
+      document.body.removeChild(ta);
+    }
     if(navigator.clipboard&&navigator.clipboard.writeText){
-      navigator.clipboard.writeText(txt).then(function(){btn.textContent='Copied!';setTimeout(function(){btn.textContent=btn.getAttribute('data-orig')||'Copy';},1200);});
+      navigator.clipboard.writeText(txt).then(markCopied,fallbackCopy);
+    }else{
+      fallbackCopy();
     }
   }
   var cbtns=document.querySelectorAll('.copy-btn[data-copy]');
@@ -5147,64 +5695,6 @@ function Start-WUTInteractiveMenu {
 }
 #endregion === Reporting/InteractiveMenu.ps1 ===
 
-function Invoke-WUTDiagnosticPipeline {
-    param(
-        [hashtable]$Options = @{},
-        [hashtable]$Providers = $null
-    )
-
-    $ctx = New-WUTContext -Options $Options -Providers $Providers
-    Invoke-WUTDiagSystemAndOS -Context $ctx
-    Invoke-WUTDiagPolicyAndWSUS -Context $ctx
-    Invoke-WUTDiagProxyAndNetwork -Context $ctx
-    Invoke-WUTDiagEndpointAndTLS -Context $ctx
-    Invoke-WUTDiagServicesAndBITS -Context $ctx
-    Invoke-WUTDiagStorageAndServicing -Context $ctx
-    Invoke-WUTDiagLogsAndHistory -Context $ctx
-    Invoke-WUTCorrelator -Context $ctx
-
-    $ctx._StartedTimer.Stop()
-    $ctx.DurationSeconds = $ctx._StartedTimer.Elapsed.TotalSeconds
-    $ctx.CompletedAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    return $ctx
-}
-
-function Write-WUTAllReports {
-    param([Parameter(Mandatory = $true)][object]$Context)
-
-    if ($Context.Options.ConsoleOnly) { return @{} }
-
-    $safeHost = (Invoke-WUTRedactText -Context $Context -Text $Context.Hostname) -replace '[^a-zA-Z0-9_\-]', '_'
-    $reportDir = Join-Path $Context.Options.OutputPath ("${safeHost}_$($Context.RunId)")
-    if (-not (Test-Path -LiteralPath $reportDir)) {
-        $null = New-Item -ItemType Directory -Path $reportDir -Force
-    }
-    $Context.ReportDirectory = $reportDir
-
-    $htmlPath = Join-Path $reportDir 'report.html'
-    $jsonPath = Join-Path $reportDir 'report.json'
-
-    $null = Write-WUTHtmlReport -Context $Context -FilePath $htmlPath
-    $null = Write-WUTJsonReport -Context $Context -FilePath $jsonPath
-
-    $Context.ReportFiles['HTML'] = $htmlPath
-    $Context.ReportFiles['JSON'] = $jsonPath
-
-    $escMd = New-WUTNetworkEscalationMarkdown -Context $Context
-    if (-not [string]::IsNullOrEmpty($escMd)) {
-        $escPath = Join-Path $reportDir 'Network-Escalation-Brief.md'
-        Set-Content -LiteralPath $escPath -Value $escMd -Encoding UTF8
-        $Context.ReportFiles['EscalationBrief'] = $escPath
-    }
-
-    if ($Context.Options.ExportBundle) {
-        $zipPath = Export-WUTSupportBundle -Context $Context -ReportDir $reportDir
-        $Context.ReportFiles['Bundle'] = $zipPath
-    }
-
-    return $Context.ReportFiles
-}
-
 # Main Execution Guard
 try {
     $wutOpts = @{
@@ -5219,6 +5709,8 @@ try {
         RemediationIds     = $RemediationIds
         Interactive        = [bool]$Interactive
         ConsoleOnly        = [bool]$ConsoleOnly
+        Quiet              = [bool]$Quiet
+        NoParallel         = [bool]$NoParallel
         ExportBundle       = [bool]$ExportBundle
         Redact             = [bool]$Redact
         ConfigPath         = $ConfigPath
@@ -5236,7 +5728,9 @@ try {
                 -WhatIfMode:$WhatIfPreference -AutoApproveLowRisk:$AutoApproveLowRisk -Force:$Force
         }
         $null = Write-WUTAllReports -Context $wutContext
-        Write-WUTConsoleReport -Context $wutContext
+        if (-not $Quiet) {
+            Write-WUTConsoleReport -Context $wutContext
+        }
     }
 
     if ($SkipExit) {

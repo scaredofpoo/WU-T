@@ -92,7 +92,7 @@ function Get-WUTRemediationCatalog {
 
         (New-WUTRemediationAction -Id 'REM-WINHTTP-BYPASS-WSUS' -Title 'Add WSUS Server to WinHTTP Bypass List' -RiskTier 'Low' -Category 'Proxy/WSUS' `
             -Description "Appends '$wsusHost' to the existing WinHTTP proxy bypass list while preserving all current proxy settings." `
-            -ManualCommand "netsh winhttp set proxy proxy-server=`"$targetProxyDisplay`" bypass-list=`"$curBypass;$wsusHost`"" `
+            -ManualCommand "netsh winhttp set proxy proxy-server=`"$(if ($Context -and $Context.ProxyState -and $Context.ProxyState.WinHttpProxy) { Invoke-WUTSanitizeProxyUrl -Value $Context.ProxyState.WinHttpProxy } else { $targetProxyDisplay })`" bypass-list=`"$curBypass;$wsusHost`"" `
             -BackupDescription 'Exports current netsh winhttp show proxy output to winhttp-backup.txt.' `
             -RequiresReboot $false `
             -Execute {
@@ -195,28 +195,42 @@ function Get-WUTRemediationCatalog {
                 return [PSCustomObject]@{ Ok = $ok; Message = "WinHTTP access type is now $($wh.AccessType)." }
             }),
 
-        (New-WUTRemediationAction -Id 'REM-WUCACHE-RESET' -Title 'Reset SoftwareDistribution & catroot2 Update Caches' -RiskTier 'Medium' -Category 'Cache' `
-            -Description 'Stops wuauserv/bits/cryptsvc, renames SoftwareDistribution and catroot2 with timestamped .bak suffix, and restarts services.' `
-            -ManualCommand 'Stop-Service wuauserv,bits,cryptsvc -Force; Rename-Item C:\Windows\SoftwareDistribution SoftwareDistribution.bak; Rename-Item C:\Windows\System32\catroot2 catroot2.bak; Start-Service cryptsvc,bits,wuauserv' `
-            -BackupDescription 'Renames existing folders with .bak timestamp (reversible).' `
+        (New-WUTRemediationAction -Id 'REM-WUCACHE-RESET' -Title 'Reset SoftwareDistribution, catroot2 & BITS Queue DB' -RiskTier 'Medium' -Category 'Cache' `
+            -Description 'Stops usosvc/wuauserv/bits/cryptsvc/msiserver, renames SoftwareDistribution, catroot2, and qmgr DB with timestamped .bak suffix, and restarts services in dependency order.' `
+            -ManualCommand 'Stop-Service usosvc,wuauserv,bits,cryptsvc,msiserver -Force; Rename-Item C:\Windows\SoftwareDistribution SoftwareDistribution.bak; Rename-Item C:\Windows\System32\catroot2 catroot2.bak; Start-Service cryptsvc,bits,wuauserv,usosvc' `
+            -BackupDescription 'Renames existing folders/DB with .bak timestamp (reversible).' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
                 $stamp = (Get-Date).ToString('yyyyMMddHHmmss')
+                $isLegacy = ($ctx.OSInfo -and $ctx.OSInfo.IsServer2012R2)
+                if (-not $isLegacy) {
+                    $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop usosvc' -TimeoutSeconds 30
+                }
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop wuauserv' -TimeoutSeconds 30
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop bits' -TimeoutSeconds 30
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop cryptsvc' -TimeoutSeconds 30
+                $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop msiserver' -TimeoutSeconds 30
                 if (& $p.TestFilePath 'C:\Windows\SoftwareDistribution') {
                     & $p.RenamePath -Path 'C:\Windows\SoftwareDistribution' -NewName "SoftwareDistribution.bak.$stamp"
                 }
                 if (& $p.TestFilePath 'C:\Windows\System32\catroot2') {
                     & $p.RenamePath -Path 'C:\Windows\System32\catroot2' -NewName "catroot2.bak.$stamp"
                 }
+                foreach ($qmgr in @('C:\ProgramData\Microsoft\Network\Downloader\qmgr.db', 'C:\ProgramData\Microsoft\Network\Downloader\qmgr0.dat', 'C:\ProgramData\Microsoft\Network\Downloader\qmgr1.dat')) {
+                    if (& $p.TestFilePath $qmgr) {
+                        $leaf = Split-Path -Leaf $qmgr
+                        & $p.RenamePath -Path $qmgr -NewName "${leaf}.bak.$stamp"
+                    }
+                }
                 & $p.RestartOrStartService -Name 'cryptsvc' -StartupType ''
                 & $p.RestartOrStartService -Name 'bits' -StartupType ''
                 & $p.RestartOrStartService -Name 'wuauserv' -StartupType ''
-                return "Renamed SoftwareDistribution and catroot2 with suffix .bak.$stamp and restarted services."
+                if (-not $isLegacy) {
+                    & $p.RestartOrStartService -Name 'usosvc' -StartupType ''
+                }
+                return "Renamed SoftwareDistribution, catroot2, and present BITS DB with suffix .bak.$stamp and restarted services."
             } `
             -Verify {
                 param($ctx)
@@ -227,8 +241,8 @@ function Get-WUTRemediationCatalog {
             }),
 
         (New-WUTRemediationAction -Id 'REM-WSUS-RESETID' -Title 'Reset WSUS SusClientId & Trigger Re-Authorization' -RiskTier 'Medium' -Category 'WSUS' `
-            -Description 'Clears SusClientId/SusClientIdValidation registry values and triggers WSUS resetauthorization detection.' `
-            -ManualCommand 'Remove-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate -Name SusClientId,SusClientIdValidation -EA SilentlyContinue; Restart-Service wuauserv; wuauclt /resetauthorization /detectnow' `
+            -Description 'Clears SusClientId/SusClientIdValidation registry values and triggers WSUS resetauthorization + UsoClient StartScan (2016+).' `
+            -ManualCommand 'Remove-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate -Name SusClientId,SusClientIdValidation -EA SilentlyContinue; Restart-Service wuauserv; wuauclt /resetauthorization /detectnow; UsoClient StartScan' `
             -BackupDescription 'Exports current SusClientId values to wsus-id-backup.json.' `
             -RequiresReboot $false `
             -Execute {
@@ -237,9 +251,13 @@ function Get-WUTRemediationCatalog {
                 $reg = & $p.GetRegistryValues 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate'
                 if ($reg) { ($reg | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath (Join-Path $backupDir 'wsus-id-backup.json') -Encoding UTF8 }
                 & $p.SetRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate' -Name 'SusClientId' -Value '' -Type 'String'
+                & $p.SetRegistryValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate' -Name 'SusClientIdValidation' -Value '' -Type 'String'
                 & $p.RestartOrStartService -Name 'wuauserv' -StartupType ''
                 $null = & $p.InvokeProcess -FilePath 'wuauclt.exe' -Arguments '/resetauthorization /detectnow' -TimeoutSeconds 15
-                return 'Cleared SusClientId and triggered WSUS resetauthorization.'
+                if (-not ($ctx.OSInfo -and $ctx.OSInfo.IsServer2012R2)) {
+                    $null = & $p.InvokeProcess -FilePath 'UsoClient.exe' -Arguments 'StartScan' -TimeoutSeconds 15
+                }
+                return 'Cleared SusClientId & SusClientIdValidation and triggered WSUS re-authorization/scan.'
             } `
             -Verify {
                 param($ctx)
