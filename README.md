@@ -15,6 +15,8 @@
 - **Tiered Remediation Engine (Read-Only by Default):** `Low` / `Medium` / `High` risk actions with `-WhatIf` preview, pre-change backups (`WU-T_Backups\`), JSON/text audit log, post-fix verification, and a strict **never auto-reboots** guarantee.
 - **Self-Contained Offline Reporting:** Colorized ASCII-safe Server Core console summary, 100%-offline HTML5 report (zero external CDNs, dark/light toggle, tabs, filters, copy buttons), structured JSON, ready-to-send **`Network-Escalation-Brief.md`**, and opt-in `.zip` support bundle.
 
+For full parameter docs, remediation action catalog, baseline schema, and workflows, see **[USER_GUIDE.md](USER_GUIDE.md)**.
+
 ---
 
 ## Quick Start
