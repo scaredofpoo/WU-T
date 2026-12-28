@@ -241,7 +241,7 @@ Unless `-ConsoleOnly` is passed, each run writes to `.\WU-T_Reports\<Hostname>_<
 
 ## 8. Baseline Configuration Schema
 
-Use `-ConfigPath` with a JSON file modeled on [config/baseline.example.json](file:///home/antigravity/scaredofpoo/WU-T/config/baseline.example.json):
+Use `-ConfigPath` with a JSON file modeled on [config/baseline.example.json](config/baseline.example.json):
 
 ```json
 {
