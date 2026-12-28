@@ -1,8 +1,8 @@
-# WU-T User Guide (v1.1.1)
+# WU-T User Guide (v1.2.0)
 
 **WU-T** (`dist/Invoke-WUTroubleshooter.ps1`) is a zero-dependency PowerShell tool for diagnosing and remediating Windows Update issues on **Windows Server 2012 R2 through 2025** — including corporate proxies, SSL inspection appliances, and internal WSUS environments.
 
-- **Read-only by default** — never modifies the server unless you explicitly pass `-Remediate` or choose Option 6 inside `-Interactive`.
+- **Read-only by default** — never modifies the server unless you explicitly pass `-Remediate` or choose Option 8 inside `-Interactive`.
 - **Never auto-reboots** — flags `RebootRecommended` when a fix needs a restart.
 - **Zero external dependencies** — no modules to install, no `Add-Type` compilation, no CDN calls in generated HTML reports.
 - **Server Core & RMM friendly** — pure ASCII console output and deterministic exit codes (`0`–`4`).
@@ -48,16 +48,20 @@ All parameters belong to `dist/Invoke-WUTroubleshooter.ps1` (and `src/Entrypoint
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `-Deep` | Switch | Off | Runs heavier checks: live WUA search probe (90s timeout), `DISM /Online /Cleanup-Image /ScanHealth` (10m timeout), and `Get-WindowsUpdateLog` ETL merge on Server 2016+ (Admin required). |
+| `-Deep` | Switch | Off | Runs heavier checks: live WUA search probe (isolated worker), offline cached WUA search, `DISM /Online /Cleanup-Image /ScanHealth` (10m timeout), and `Get-WindowsUpdateLog` ETL merge on Server 2016+ (Admin required). |
+| `-OfflineSearch` | Switch | Off | Runs a fast offline WUA metadata search (`$searcher.Online = $false`) against the local `DataStore.edb` cache inside an isolated worker process. |
+| `-Checks <cat[]>` | String[] | `@('All')` | Selective category filter. Supported values: `All`, `System`, `Policy`, `Proxy`, `Network`, `Services`, `Storage`, `Logs`. Selecting `Network` automatically includes `Policy` and `Proxy`. |
+| `-CompareWith <path>` | String | `""` | Path to a known-good working server's `report.json` to produce a side-by-side differential diagnosis (Console, HTML **Server Comparison** tab, and `report.json`). |
+| `-WuaTimeoutSeconds <int>` | Int | `90` | Hard wall-clock timeout in seconds for the out-of-process WUA COM worker. If WUA COM hangs, only the child worker is killed and the last completed stage is reported. |
 | `-TestProxy <url>` | String | `""` | Runs a side-by-side **A/B comparison** probing the full endpoint matrix through an alternate proxy URL (e.g. `http://proxy2.corp.internal:8080`). Any embedded credentials are immediately scrubbed from logs/reports. |
 | `-TestDirect` | Switch | Off | Runs a side-by-side **A/B comparison** probing all endpoints directly (bypassing any configured proxy). |
 | `-TestAsSystem` | Switch | Off | **Admin only.** Executes a live HTTP/Range probe as `NT AUTHORITY\SYSTEM` via a temporary, self-deleting one-shot scheduled task (`WU-T-SystemProbe-<8hex>`). Cleans up task and temp files inside `finally`. |
-| `-Remediate` | Switch | Off | **Admin only** (except with `-WhatIf`). Invokes the tiered Remediation Engine (`Low` / `Medium` / `High` risk) with pre-change backups, audit log, and post-fix verification. |
+| `-Remediate` | Switch | Off | **Admin only** (except with `-WhatIf`). Invokes the tiered Remediation Engine (`Low` / `Medium` / `High` risk) with executable rollback backups, servicing/reparse safety guards, audit log, and post-fix verification. |
 | `-RemediationIds <id[]>` | String[] | `@()` | One or more specific remediation IDs to target when used with `-Remediate` (see [Section 6](#6-remediation-engine--action-catalog)). |
 | `-AutoApproveLowRisk` | Switch | Off | During non-interactive `-Remediate`, automatically applies only **`Low`** risk actions; `Medium` and `High` actions are logged as `Skipped`. |
 | `-Force` | Switch | Off | Confirms explicitly named `-RemediationIds` actions during non-interactive `-Remediate` runs. |
 | `-WhatIf` | Switch | Off | Standard PowerShell dry-run (`SupportsShouldProcess`). Shows exact remediation commands and planned backup folder with **zero system mutations**. |
-| `-Interactive` | Switch | Off | Launches the guided 1–9 Windows Server Core compatible console menu (see [Section 5](#5-interactive-console-menu--interactive)). |
+| `-Interactive` | Switch | Off | Launches the guided 1–11 Windows Server Core compatible console menu (see [Section 5](#5-interactive-console-menu--interactive)). |
 | `-ConfigPath <path>` | String | `""` | Path to a corporate baseline JSON file (see [Section 8](#8-baseline-configuration-schema)) to detect drift in proxy, bypass list, update mode, WSUS URL, corporate CA, and patch age. |
 | `-OutputPath <dir>` | String | `.\WU-T_Reports` | Root directory where timestamped report folders are created. |
 | `-ConsoleOnly` | Switch | Off | Prints the console report without writing any files to disk. |
@@ -79,9 +83,22 @@ Safe to run during business hours on production servers (~15–30s, read-only):
 .\Invoke-WUTroubleshooter.ps1
 ```
 
-Checks: OS/TLS 1.2/SHA-2/Clock skew, Policy & WSUS/Dual-Scan, WinHTTP vs WinINET vs `HKU\.DEFAULT` proxy layers, WPAD/PAC, live endpoint/TLS/HTTP-206 Range matrix, core services & BITS queue/DB, disk/WinRE partition/pending reboot/`DISM /CheckHealth`/patch freshness, Event Logs, `ReportingEvents.log`, `CBS.log`, legacy `WindowsUpdate.log`, and WUA history.
+Checks: OS/TLS 1.2/SHA-2/Clock skew, Policy & WSUS/Dual-Scan, WinHTTP vs WinINET vs `HKU\.DEFAULT` proxy layers, WPAD/PAC, live endpoint/TLS/HTTP-206 Range matrix, core services & BITS queue/DB, disk/WinRE partition/pending reboot/`DataStore.edb` & ESE logs/`DISM /CheckHealth`/patch freshness, Event Logs (active vs. historical failures), `ReportingEvents.log`, `CBS.log` (including `0x800f0816` & DPX staging markers), legacy `WindowsUpdate.log`, and deduplicated WUA history via an isolated worker process.
 
-### B. Corporate Proxy Debugging (A/B + SYSTEM)
+### B. Direct Comparison Against a Working Server (`-CompareWith`)
+When one server patches cleanly and another in the same subnet/OU fails:
+
+```powershell
+# Step 1: Run WU-T on the WORKING server
+.\Invoke-WUTroubleshooter.ps1 -OutputPath C:\Temp\WU-T_Good
+
+# Step 2: Copy the working server's report.json to the FAILING server and compare
+.\Invoke-WUTroubleshooter.ps1 -CompareWith C:\Temp\working-report.json
+```
+
+WU-T diffs OS/TLS, Policy/WSUS, Proxy stack, Endpoint/TLS matrix, Services/BITS, Storage/Servicing, and Check-by-Check regressions, highlighting Critical/High differences in the console, `report.json`, and the **Server Comparison** tab in `report.html`.
+
+### C. Corporate Proxy Debugging (A/B + SYSTEM)
 When browsing works in Edge/Chrome or curl, but Windows Update fails:
 
 ```powershell
@@ -92,30 +109,32 @@ When browsing works in Edge/Chrome or curl, but Windows Update fails:
 
 # Test directly as NT AUTHORITY\SYSTEM to prove HTTP 407 auth failures
 .\Invoke-WUTroubleshooter.ps1 -TestAsSystem
+
+# Quick proxy + endpoint check only (skips disk/logs/services)
+.\Invoke-WUTroubleshooter.ps1 -Checks Proxy,Network
 ```
 
 Note: If a static proxy fails DNS or TCP connect on the first endpoint, WU-T automatically **short-circuits** remaining endpoints sharing that same dead proxy so you don't wait `N × TimeoutSeconds`.
 
-### C. Deep Diagnosis (Component Store & Live WUA Search)
+### D. Deep Diagnosis & Offline Cached Search
 Use during a maintenance window when updates fail to install or scan hangs:
 
 ```powershell
+# Full deep diagnosis (live + offline WUA search, DISM /ScanHealth, ETL merge)
 .\Invoke-WUTroubleshooter.ps1 -Deep
+
+# Quick offline WUA metadata search only (reads local DataStore.edb)
+.\Invoke-WUTroubleshooter.ps1 -OfflineSearch -Checks Logs
 ```
 
-Adds:
-- Live WUA search probe (`IsInstalled=0 and Type='Software'`, 90s timeout)
-- `DISM /Online /Cleanup-Image /ScanHealth` (10m timeout)
-- `Get-WindowsUpdateLog` ETL log merge on Server 2016+
-
-### D. Corporate Baseline Drift Check
+### E. Corporate Baseline Drift Check
 Verify a server matches your standard proxy/WSUS/CA configuration:
 
 ```powershell
 .\Invoke-WUTroubleshooter.ps1 -ConfigPath .\config\baseline.example.json
 ```
 
-### E. Safe Ticket Sharing (Redacted Escalation Package)
+### F. Safe Ticket Sharing (Redacted Escalation Package)
 Generate anonymized HTML, JSON, `Network-Escalation-Brief.md`, and a `.zip` bundle for Network/Security teams or Microsoft Support:
 
 ```powershell
@@ -124,7 +143,7 @@ Generate anonymized HTML, JSON, `Network-Escalation-Brief.md`, and a `.zip` bund
 
 *(Embedded proxy passwords and `Proxy-Authorization` / `Authorization` headers are **always** scrubbed — even without `-Redact`.)*
 
-### F. Silent RMM / Automation Mode
+### G. Silent RMM / Automation Mode
 Run cleanly via RMM/SCCM/WinRM with zero console noise and deterministic exit codes:
 
 ```powershell
@@ -132,7 +151,7 @@ Run cleanly via RMM/SCCM/WinRM with zero console noise and deterministic exit co
 Write-Output "WU-T Exit Code: $LASTEXITCODE"
 ```
 
-### G. Hardened / Strict EDR Servers
+### H. Hardened / Strict EDR Servers
 If EDR flags multi-threaded runspaces or you want step-by-step sequential probing:
 
 ```powershell
@@ -155,11 +174,13 @@ Launching with `-Interactive` runs an initial fast diagnosis and opens a 100% Se
   2. Run Deep Diagnosis (DISM ScanHealth + WUA Probe + ETL Merge)
   3. Run Proxy A/B Comparison Tester (Alternate Proxy / Direct)
   4. Run NT AUTHORITY\SYSTEM Proxy Probe (Admin only)
-  5. View Ranked Root Causes & Decoded Errors
-  6. Launch Guided Tiered Remediation Wizard (with WhatIf preview)
-  7. Generate / View Network Team Escalation Brief
-  8. Export Diagnostic Support Bundle (.zip)
-  9. Exit
+  5. Run Offline Cached Update Search (WUA Local DB)
+  6. Compare Against a Working Server (report.json)
+  7. View Ranked Root Causes & Decoded Errors
+  8. Launch Guided Tiered Remediation Wizard (with WhatIf preview)
+  9. Generate / View Network Team Escalation Brief
+ 10. Export Diagnostic Support Bundle (.zip)
+ 11. Exit
 -------------------------------------------------------------------------
 ```
 

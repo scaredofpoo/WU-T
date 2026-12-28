@@ -11,9 +11,10 @@
   - Pure-`.NET` (zero `Add-Type`) live endpoint matrix probing `HTTP CONNECT`, TLS certificate chains, SSL-inspection MITM vendor detection (Zscaler, Palo Alto, BlueCoat, Forcepoint, Netskope, Fortinet, Sophos, Cisco Umbrella, Squid, Internal CA), HTTP `206 Partial Content` Range-header validation on CDN downloads, CRL/OCSP, and WSUS virtual directories.
   - Opt-in **`-TestAsSystem`** live probe executed as `NT AUTHORITY\SYSTEM` via a self-deleting one-shot scheduled task.
   - Side-by-side **A/B proxy comparison** via `-TestProxy <url>` and `-TestDirect`.
-- **Production-Safe Default + `-Deep` Mode:** Fast read-only triage by default (Event Logs, `ReportingEvents.log`, `CBS.log`, Policy/WSUS, Services, BITS, Disk/WinRE, `DISM /CheckHealth`, Proxy/TLS), plus `-Deep` for live WUA search, `DISM /ScanHealth`, and ETL log merge.
-- **Tiered Remediation Engine (Read-Only by Default):** `Low` / `Medium` / `High` risk actions with `-WhatIf` preview, pre-change backups (`WU-T_Backups\`), JSON/text audit log, post-fix verification, and a strict **never auto-reboots** guarantee.
-- **Self-Contained Offline Reporting:** Colorized ASCII-safe Server Core console summary, 100%-offline HTML5 report (zero external CDNs, dark/light toggle, tabs, filters, copy buttons), structured JSON, ready-to-send **`Network-Escalation-Brief.md`**, and opt-in `.zip` support bundle.
+- **Production-Safe Default + `-Deep`, `-OfflineSearch`, & `-Checks`:** Fast read-only triage by default, out-of-process WUA COM worker with hard kill timeout (never hangs the main script), offline cached metadata search (`-OfflineSearch`), active vs. historical failure distinction, and selective category runs (`-Checks Proxy,Network`).
+- **Working vs. Broken Server Differential Comparison (`-CompareWith`):** Run WU-T on a known-good server, then pass its `report.json` to a failing server to get an instant side-by-side diff across OS/TLS, Policy/WSUS, Proxy stack, Endpoint/TLS matrix, Services/BITS, Storage/Servicing, and Check regressions (in Console, HTML **Server Comparison** tab, and JSON).
+- **Tiered Remediation Engine (Read-Only by Default):** `Low` / `Medium` / `High` risk actions with `-WhatIf` preview, executable `netsh winhttp dump` rollback backups, active servicing (`TiWorker`/`TrustedInstaller`) & reparse-point safety guards, audit log, post-fix verification, and a strict **never auto-reboots** guarantee.
+- **Self-Contained Offline Reporting:** Colorized ASCII-safe Server Core console summary, 100%-offline HTML5 report (zero external CDNs, dark/light toggle, 7 tabs including Server Comparison, filters, copy buttons), structured JSON, ready-to-send **`Network-Escalation-Brief.md`**, and opt-in `.zip` support bundle.
 
 For full parameter docs, remediation action catalog, baseline schema, and workflows, see **[USER_GUIDE.md](USER_GUIDE.md)**.
 
@@ -30,13 +31,22 @@ Copy the single portable script `dist/Invoke-WUTroubleshooter.ps1` to your targe
 # Guided interactive menu (100% Windows Server Core compatible)
 .\Invoke-WUTroubleshooter.ps1 -Interactive
 
+# Direct comparison against a working server's report.json
+.\Invoke-WUTroubleshooter.ps1 -CompareWith .\SRV-GOOD_20261228_report.json
+
+# Selective fast category check (e.g., proxy + endpoint matrix only)
+.\Invoke-WUTroubleshooter.ps1 -Checks Proxy,Network
+
+# Offline cached WUA metadata search (local DataStore.edb, no internet scan)
+.\Invoke-WUTroubleshooter.ps1 -OfflineSearch
+
 # Side-by-side A/B proxy comparison (current vs alternate proxy vs direct)
 .\Invoke-WUTroubleshooter.ps1 -TestProxy "http://proxy-alt.company.internal:8080" -TestDirect
 
 # Test actual NT AUTHORITY\SYSTEM proxy behavior (Admin required)
 .\Invoke-WUTroubleshooter.ps1 -TestAsSystem
 
-# Deep diagnosis (DISM /ScanHealth + live WUA search + ETL merge)
+# Deep diagnosis (DISM /ScanHealth + live/offline WUA search + ETL merge)
 .\Invoke-WUTroubleshooter.ps1 -Deep
 
 # Compare server against a company baseline JSON & anonymize report before sharing

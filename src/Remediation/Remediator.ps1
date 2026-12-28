@@ -1,5 +1,50 @@
 # WU-T Tiered Remediation Engine (Low/Medium/High risk, WhatIf, Backups, Audit Log, Never Auto-Reboots)
 
+function Save-WUTWinHttpDumpBackup {
+    param(
+        [Parameter(Mandatory = $true)][object]$Context,
+        [Parameter(Mandatory = $true)][string]$BackupDir
+    )
+    $p = $Context.Providers
+    $dumpPath = Join-Path $BackupDir 'winhttp-before.netsh'
+    $txtPath = Join-Path $BackupDir 'winhttp-backup.txt'
+
+    $wh = & $p.GetWinHttpProxy
+    if ($wh -and -not [string]::IsNullOrEmpty($wh.NetshOutput)) {
+        $wh.NetshOutput | Set-Content -LiteralPath $txtPath -Encoding UTF8
+    }
+
+    $dumpOk = $false
+    try {
+        $dumpRes = & $p.InvokeProcess -FilePath 'netsh.exe' -Arguments 'winhttp dump' -TimeoutSeconds 15
+        if ($dumpRes -and $dumpRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($dumpRes.StdOut) -and ($dumpRes.StdOut -match '(?i)winhttp')) {
+            $dumpRes.StdOut | Set-Content -LiteralPath $dumpPath -Encoding UTF8
+            $dumpOk = $true
+        }
+    } catch { $dumpOk = $false }
+
+    return [PSCustomObject]@{
+        WinHttp      = $wh
+        DumpCreated  = $dumpOk
+        DumpPath     = if ($dumpOk) { $dumpPath } else { $txtPath }
+        RollbackHint = if ($dumpOk) { "Rollback: netsh -f `"$dumpPath`"" } else { "Backup saved to `"$txtPath`"" }
+    }
+}
+
+function Assert-WUTNetshSafeValue {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [Parameter(Mandatory = $true)][string]$Value,
+        [switch]$HostnameOnly
+    )
+    if ($Value -match '["\r\n]') {
+        throw "Unsafe characters (quotes or newlines) detected in $Label; refusing to invoke netsh."
+    }
+    if ($HostnameOnly -and ($Value -notmatch '^[a-zA-Z0-9.-]+$')) {
+        throw "Invalid hostname '$Value' in $Label; refusing to invoke netsh."
+    }
+}
+
 function Get-WUTRemediationCatalog {
     param([object]$Context = $null)
 
@@ -93,15 +138,19 @@ function Get-WUTRemediationCatalog {
         (New-WUTRemediationAction -Id 'REM-WINHTTP-BYPASS-WSUS' -Title 'Add WSUS Server to WinHTTP Bypass List' -RiskTier 'Low' -Category 'Proxy/WSUS' `
             -Description "Appends '$wsusHost' to the existing WinHTTP proxy bypass list while preserving all current proxy settings." `
             -ManualCommand "netsh winhttp set proxy proxy-server=`"$(if ($Context -and $Context.ProxyState -and $Context.ProxyState.WinHttpProxy) { Invoke-WUTSanitizeProxyUrl -Value $Context.ProxyState.WinHttpProxy } else { $targetProxyDisplay })`" bypass-list=`"$curBypass;$wsusHost`"" `
-            -BackupDescription 'Exports current netsh winhttp show proxy output to winhttp-backup.txt.' `
+            -BackupDescription 'Exports executable netsh winhttp dump rollback file (winhttp-before.netsh) and text snapshot.' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
-                $wh = & $p.GetWinHttpProxy
-                if ($wh) { $wh.NetshOutput | Set-Content -LiteralPath (Join-Path $backupDir 'winhttp-backup.txt') -Encoding UTF8 }
+                $bk = Save-WUTWinHttpDumpBackup -Context $ctx -BackupDir $backupDir
+                $wh = $bk.WinHttp
                 if (-not $ctx.PolicyState -or [string]::IsNullOrEmpty($ctx.PolicyState.WsusHost)) {
                     throw 'No WSUS host configured to add to bypass list.'
+                }
+                Assert-WUTNetshSafeValue -Label 'WSUS host' -Value ([string]$ctx.PolicyState.WsusHost) -HostnameOnly
+                if ($wh -and -not [string]::IsNullOrEmpty($wh.ProxyServer)) {
+                    Assert-WUTNetshSafeValue -Label 'WinHTTP proxy-server' -Value ([string]$wh.ProxyServer)
                 }
                 $newBypass = if ([string]::IsNullOrEmpty($wh.BypassList)) {
                     "<local>;$($ctx.PolicyState.WsusHost)"
@@ -110,9 +159,10 @@ function Get-WUTRemediationCatalog {
                 } else {
                     $wh.BypassList
                 }
+                Assert-WUTNetshSafeValue -Label 'WinHTTP bypass-list' -Value $newBypass
                 $res = & $p.InvokeProcess -FilePath 'netsh.exe' -Arguments "winhttp set proxy proxy-server=`"$($wh.ProxyServer)`" bypass-list=`"$newBypass`"" -TimeoutSeconds 15
                 if ($res.ExitCode -ne 0) { throw "netsh failed (exit $($res.ExitCode)): $($res.StdErr)" }
-                return "Updated WinHTTP bypass list to '$newBypass'."
+                return "Updated WinHTTP bypass list to '$newBypass'. $($bk.RollbackHint)"
             } `
             -Verify {
                 param($ctx)
@@ -124,16 +174,15 @@ function Get-WUTRemediationCatalog {
         (New-WUTRemediationAction -Id 'REM-WINHTTP-IMPORT' -Title 'Import WinINET (IE) Proxy into WinHTTP' -RiskTier 'Medium' -Category 'Proxy' `
             -Description 'Copies the current user WinINET proxy settings into machine-wide WinHTTP via netsh winhttp import proxy source=ie.' `
             -ManualCommand 'netsh winhttp import proxy source=ie' `
-            -BackupDescription 'Exports current WinHTTP settings to winhttp-backup.txt.' `
+            -BackupDescription 'Exports executable netsh winhttp dump rollback file (winhttp-before.netsh) and text snapshot.' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
-                $wh = & $p.GetWinHttpProxy
-                if ($wh) { $wh.NetshOutput | Set-Content -LiteralPath (Join-Path $backupDir 'winhttp-backup.txt') -Encoding UTF8 }
+                $bk = Save-WUTWinHttpDumpBackup -Context $ctx -BackupDir $backupDir
                 $res = & $p.InvokeProcess -FilePath 'netsh.exe' -Arguments 'winhttp import proxy source=ie' -TimeoutSeconds 15
                 if ($res.ExitCode -ne 0) { throw "netsh import failed (exit $($res.ExitCode)): $($res.StdErr)" }
-                return 'Imported IE/WinINET proxy settings into WinHTTP.'
+                return "Imported IE/WinINET proxy settings into WinHTTP. $($bk.RollbackHint)"
             } `
             -Verify {
                 param($ctx)
@@ -145,27 +194,29 @@ function Get-WUTRemediationCatalog {
         (New-WUTRemediationAction -Id 'REM-WINHTTP-SET' -Title 'Set Explicit WinHTTP Proxy & Bypass List' -RiskTier 'Medium' -Category 'Proxy' `
             -Description "Configures WinHTTP proxy to '$targetProxyDisplay' (from -TestProxy, baseline config, or WinINET) with <local> bypass." `
             -ManualCommand "netsh winhttp set proxy proxy-server=`"$targetProxyDisplay`" bypass-list=`"<local>`"" `
-            -BackupDescription 'Exports current WinHTTP settings to winhttp-backup.txt.' `
+            -BackupDescription 'Exports executable netsh winhttp dump rollback file (winhttp-before.netsh) and text snapshot.' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
-                $wh = & $p.GetWinHttpProxy
-                if ($wh) { $wh.NetshOutput | Set-Content -LiteralPath (Join-Path $backupDir 'winhttp-backup.txt') -Encoding UTF8 }
+                $bk = Save-WUTWinHttpDumpBackup -Context $ctx -BackupDir $backupDir
                 $proxyToSet = if (-not [string]::IsNullOrEmpty($ctx.Options.TestProxyRaw)) { $ctx.Options.TestProxyRaw }
                     elseif ($ctx.Baseline -and -not [string]::IsNullOrEmpty($ctx.Baseline.ExpectedWinHttpProxy)) { $ctx.Baseline.ExpectedWinHttpProxy }
                     elseif ($ctx.ProxyState -and -not [string]::IsNullOrEmpty($ctx.ProxyState.CurrentUserProxy)) { $ctx.ProxyState.CurrentUserProxy }
                     else { throw 'No target proxy URL supplied via -TestProxy, baseline config, or WinINET.' }
+                Assert-WUTNetshSafeValue -Label 'WinHTTP proxy-server' -Value ([string]$proxyToSet)
                 $bypassList = '<local>'
                 if ($ctx.Baseline -and $ctx.Baseline.ExpectedWinHttpBypass.Count -gt 0) {
                     $bypassList = ($ctx.Baseline.ExpectedWinHttpBypass -join ';')
                 }
                 if ($ctx.PolicyState -and -not [string]::IsNullOrEmpty($ctx.PolicyState.WsusHost) -and $bypassList -notlike "*$($ctx.PolicyState.WsusHost)*") {
+                    Assert-WUTNetshSafeValue -Label 'WSUS host' -Value ([string]$ctx.PolicyState.WsusHost) -HostnameOnly
                     $bypassList += ";$($ctx.PolicyState.WsusHost)"
                 }
+                Assert-WUTNetshSafeValue -Label 'WinHTTP bypass-list' -Value $bypassList
                 $res = & $p.InvokeProcess -FilePath 'netsh.exe' -Arguments "winhttp set proxy proxy-server=`"$proxyToSet`" bypass-list=`"$bypassList`"" -TimeoutSeconds 15
                 if ($res.ExitCode -ne 0) { throw "netsh set proxy failed (exit $($res.ExitCode)): $($res.StdErr)" }
-                return "Set WinHTTP proxy to '$(Invoke-WUTSanitizeProxyUrl -Value $proxyToSet)' with bypass '$bypassList'."
+                return "Set WinHTTP proxy to '$(Invoke-WUTSanitizeProxyUrl -Value $proxyToSet)' with bypass '$bypassList'. $($bk.RollbackHint)"
             } `
             -Verify {
                 param($ctx)
@@ -177,16 +228,15 @@ function Get-WUTRemediationCatalog {
         (New-WUTRemediationAction -Id 'REM-WINHTTP-RESET' -Title 'Reset WinHTTP Proxy to Direct Access' -RiskTier 'Medium' -Category 'Proxy' `
             -Description 'Resets WinHTTP proxy configuration to direct connection (no proxy server).' `
             -ManualCommand 'netsh winhttp reset proxy' `
-            -BackupDescription 'Exports current WinHTTP settings to winhttp-backup.txt.' `
+            -BackupDescription 'Exports executable netsh winhttp dump rollback file (winhttp-before.netsh) and text snapshot.' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
-                $wh = & $p.GetWinHttpProxy
-                if ($wh) { $wh.NetshOutput | Set-Content -LiteralPath (Join-Path $backupDir 'winhttp-backup.txt') -Encoding UTF8 }
+                $bk = Save-WUTWinHttpDumpBackup -Context $ctx -BackupDir $backupDir
                 $res = & $p.InvokeProcess -FilePath 'netsh.exe' -Arguments 'winhttp reset proxy' -TimeoutSeconds 15
                 if ($res.ExitCode -ne 0) { throw "netsh reset proxy failed: $($res.StdErr)" }
-                return 'WinHTTP proxy reset to DIRECT.'
+                return "WinHTTP proxy reset to DIRECT. $($bk.RollbackHint)"
             } `
             -Verify {
                 param($ctx)
@@ -196,13 +246,29 @@ function Get-WUTRemediationCatalog {
             }),
 
         (New-WUTRemediationAction -Id 'REM-WUCACHE-RESET' -Title 'Reset SoftwareDistribution, catroot2 & BITS Queue DB' -RiskTier 'Medium' -Category 'Cache' `
-            -Description 'Stops usosvc/wuauserv/bits/cryptsvc/msiserver, renames SoftwareDistribution, catroot2, and qmgr DB with timestamped .bak suffix, and restarts services in dependency order.' `
+            -Description 'Guards against active servicing (TiWorker/TrustedInstaller) and reparse points, stops WU/BITS/Crypto services, renames SoftwareDistribution, catroot2, and qmgr DB with timestamped .bak suffix, and restarts services.' `
             -ManualCommand 'Stop-Service usosvc,wuauserv,bits,cryptsvc,msiserver -Force; Rename-Item C:\Windows\SoftwareDistribution SoftwareDistribution.bak; Rename-Item C:\Windows\System32\catroot2 catroot2.bak; Start-Service cryptsvc,bits,wuauserv,usosvc' `
             -BackupDescription 'Renames existing folders/DB with .bak timestamp (reversible).' `
             -RequiresReboot $false `
             -Execute {
                 param($ctx, $backupDir)
                 $p = $ctx.Providers
+                # Safety Guard 1: Refuse if active servicing processes are running
+                if ($p.ContainsKey('GetActiveServicingProcesses') -and $null -ne $p.GetActiveServicingProcesses) {
+                    $activeProcs = @(& $p.GetActiveServicingProcesses)
+                    if ($activeProcs.Count -gt 0) {
+                        $names = ($activeProcs | ForEach-Object { "$($_.Name) (PID $($_.Id))" }) -join ', '
+                        throw "Active Windows servicing process(es) detected: $names. Refusing to reset SoftwareDistribution while servicing is in progress."
+                    }
+                }
+                # Safety Guard 2: Refuse if SoftwareDistribution\DataStore is a reparse point (junction/symlink)
+                if ($p.ContainsKey('GetDatastoreInfo') -and $null -ne $p.GetDatastoreInfo) {
+                    $dsInfo = & $p.GetDatastoreInfo
+                    if ($dsInfo -and $dsInfo.IsReparsePoint) {
+                        throw "SoftwareDistribution\DataStore is a reparse point/junction; refusing automated cache rename to prevent unintended target modification."
+                    }
+                }
+
                 $stamp = (Get-Date).ToString('yyyyMMddHHmmss')
                 $isLegacy = ($ctx.OSInfo -and $ctx.OSInfo.IsServer2012R2)
                 if (-not $isLegacy) {
@@ -212,6 +278,20 @@ function Get-WUTRemediationCatalog {
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop bits' -TimeoutSeconds 30
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop cryptsvc' -TimeoutSeconds 30
                 $null = & $p.InvokeProcess -FilePath 'net.exe' -Arguments 'stop msiserver' -TimeoutSeconds 30
+
+                # Safety Guard 3: TOCTOU recheck for active servicing processes right before rename
+                if ($p.ContainsKey('GetActiveServicingProcesses') -and $null -ne $p.GetActiveServicingProcesses) {
+                    $recheckProcs = @(& $p.GetActiveServicingProcesses)
+                    if ($recheckProcs.Count -gt 0) {
+                        $names = ($recheckProcs | ForEach-Object { "$($_.Name) (PID $($_.Id))" }) -join ', '
+                        & $p.RestartOrStartService -Name 'cryptsvc' -StartupType ''
+                        & $p.RestartOrStartService -Name 'bits' -StartupType ''
+                        & $p.RestartOrStartService -Name 'wuauserv' -StartupType ''
+                        if (-not $isLegacy) { & $p.RestartOrStartService -Name 'usosvc' -StartupType '' }
+                        throw "TOCTOU guard triggered: servicing process(es) started before rename ($names). Services restored; cache not modified."
+                    }
+                }
+
                 if (& $p.TestFilePath 'C:\Windows\SoftwareDistribution') {
                     & $p.RenamePath -Path 'C:\Windows\SoftwareDistribution' -NewName "SoftwareDistribution.bak.$stamp"
                 }
@@ -230,14 +310,28 @@ function Get-WUTRemediationCatalog {
                 if (-not $isLegacy) {
                     & $p.RestartOrStartService -Name 'usosvc' -StartupType ''
                 }
-                return "Renamed SoftwareDistribution, catroot2, and present BITS DB with suffix .bak.$stamp and restarted services."
+
+                # Poll briefly for DataStore.edb recreation
+                $dbRecreated = $false
+                $maxPolls = if ($ctx.IsDefaultProviders) { 5 } else { 1 }
+                for ($i = 0; $i -lt $maxPolls; $i++) {
+                    if (& $p.TestFilePath 'C:\Windows\SoftwareDistribution\DataStore\DataStore.edb') {
+                        $dbRecreated = $true
+                        break
+                    }
+                    if ($ctx.IsDefaultProviders -and $i -lt ($maxPolls - 1)) {
+                        Start-Sleep -Seconds 1
+                    }
+                }
+                return "Renamed SoftwareDistribution, catroot2, and present BITS DB with suffix .bak.$stamp and restarted services. DataStore.edb recreated: $dbRecreated."
             } `
             -Verify {
                 param($ctx)
                 $p = $ctx.Providers
                 $wu = & $p.GetServiceInfo 'wuauserv'
                 $ok = ($wu -and ([string]$wu.Status).ToLowerInvariant() -eq 'running')
-                return [PSCustomObject]@{ Ok = $ok; Message = "wuauserv status: $(if ($wu) { $wu.Status } else { 'unknown' })." }
+                $dbExists = (& $p.TestFilePath 'C:\Windows\SoftwareDistribution\DataStore\DataStore.edb')
+                return [PSCustomObject]@{ Ok = $ok; Message = "wuauserv status: $(if ($wu) { $wu.Status } else { 'unknown' }); DataStore.edb present: $dbExists." }
             }),
 
         (New-WUTRemediationAction -Id 'REM-WSUS-RESETID' -Title 'Reset WSUS SusClientId & Trigger Re-Authorization' -RiskTier 'Medium' -Category 'WSUS' `

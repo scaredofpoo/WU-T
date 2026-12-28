@@ -30,21 +30,32 @@ function Invoke-WUTDiagStorageAndServicing {
         }
     }
 
-    # Check 2: SoftwareDistribution & catroot2 size
+    # Check 2: SoftwareDistribution, DataStore.edb, Reparse Point & ESE Logs
     $sdBytes = [int64](& $p.GetDirectorySize 'C:\Windows\SoftwareDistribution')
     $sdGB = [math]::Round($sdBytes / 1GB, 2)
-    $dataStoreExists = [bool](& $p.TestFilePath 'C:\Windows\SoftwareDistribution\DataStore\DataStore.edb')
-    if ($sdGB -gt 5) {
+    $dsInfo = $null
+    if ($p.ContainsKey('GetDatastoreInfo') -and $null -ne $p.GetDatastoreInfo) {
+        $dsInfo = & $p.GetDatastoreInfo
+    }
+    $dataStoreExists = if ($null -ne $dsInfo) { [bool]$dsInfo.DatabaseExists } else { [bool](& $p.TestFilePath 'C:\Windows\SoftwareDistribution\DataStore\DataStore.edb') }
+    $dsReparse = if ($null -ne $dsInfo) { [bool]$dsInfo.IsReparsePoint } else { $false }
+    if ($dsReparse) {
+        Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'STR-002' -Category 'Storage/Servicing' `
+            -Name 'SoftwareDistribution & DataStore' -Status 'Warning' `
+            -Summary "SoftwareDistribution\DataStore is a reparse point/junction (${sdGB} GB). Investigate before any cache reset." `
+            -Evidence @{ SizeGB = $sdGB; DataStoreExists = $dataStoreExists; IsReparsePoint = $true; EseLogCount = $dsInfo.EseLogCount; LatestEseLog = $dsInfo.LatestEseLog })
+    } elseif ($sdGB -gt 5) {
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'STR-002' -Category 'Storage/Servicing' `
             -Name 'SoftwareDistribution Cache Size' -Status 'Warning' `
             -Summary "SoftwareDistribution cache is bloated (${sdGB} GB). Consider resetting update cache." `
-            -Evidence @{ SizeGB = $sdGB; DataStoreExists = $dataStoreExists } `
+            -Evidence @{ SizeGB = $sdGB; DataStoreExists = $dataStoreExists; EseLogCount = $(if ($dsInfo) { $dsInfo.EseLogCount } else { 0 }) } `
             -RemediationIds @('REM-WUCACHE-RESET'))
     } else {
+        $eseNote = if ($dsInfo) { ", ESE logs: $($dsInfo.EseLogCount)" } else { '' }
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'STR-002' -Category 'Storage/Servicing' `
             -Name 'SoftwareDistribution Cache Size' -Status 'Pass' `
-            -Summary "SoftwareDistribution size is ${sdGB} GB (DataStore.edb present: $dataStoreExists)." `
-            -Evidence @{ SizeGB = $sdGB; DataStoreExists = $dataStoreExists })
+            -Summary "SoftwareDistribution size is ${sdGB} GB (DataStore.edb present: ${dataStoreExists}${eseNote})." `
+            -Evidence @{ SizeGB = $sdGB; DataStoreExists = $dataStoreExists; IsReparsePoint = $false; EseLogCount = $(if ($dsInfo) { $dsInfo.EseLogCount } else { 0 }); LatestEseLog = $(if ($dsInfo) { $dsInfo.LatestEseLog } else { '' }) })
     }
 
     # Check 3: WinRE / System Reserved Partition Space (KB5034439 / 0x80070643 / 0x800f0922)
@@ -177,17 +188,19 @@ function Invoke-WUTDiagStorageAndServicing {
     }
 
     $Context.StorageState = [PSCustomObject]@{
-        SystemDriveFreeGB    = $sysFreeGB
-        SystemDriveFreePct   = $sysFreePct
-        SoftwareDistGB       = $sdGB
-        DataStoreExists      = $dataStoreExists
-        WinREInfo            = $winre
-        WinRELow             = $winreLow
-        PendingReboot        = $pendingReboot
-        PendingRebootReasons = $rebootReasons
-        DismCorrupt          = $dismCorrupt
-        DismOutput           = $dismStatusText
-        DaysSinceLastPatch   = $daysSincePatch
-        LatestKB             = $latestKb
+        SystemDriveFreeGB     = $sysFreeGB
+        SystemDriveFreePct    = $sysFreePct
+        SoftwareDistGB        = $sdGB
+        DataStoreExists       = $dataStoreExists
+        DatastoreReparsePoint = $dsReparse
+        DatastoreInfo         = $dsInfo
+        WinREInfo             = $winre
+        WinRELow              = $winreLow
+        PendingReboot         = $pendingReboot
+        PendingRebootReasons  = $rebootReasons
+        DismCorrupt           = $dismCorrupt
+        DismOutput            = $dismStatusText
+        DaysSinceLastPatch    = $daysSincePatch
+        LatestKB              = $latestKb
     }
 }

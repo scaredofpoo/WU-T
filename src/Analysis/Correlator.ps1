@@ -293,17 +293,17 @@ function Invoke-WUTCorrelator {
     }
 
     # 18. RC-CBS-CORRUPTION
-    $errCbs = Test-WUTHasErrorCode -Context $Context -Codes @('0x800f081f', '0x800f0831', '0x800f0988', '0x80073701', '0x80073712')
+    $errCbs = Test-WUTHasErrorCode -Context $Context -Codes @('0x800f0816', '0x800f081f', '0x800f0831', '0x800f0988', '0x80073701', '0x80073712')
     if (($str -and $str.DismCorrupt) -or $errCbs) {
         $ev = @()
         if ($str -and $str.DismCorrupt) { $ev += 'DISM detected repairable/corrupt WinSxS component store.' }
         if ($logs -and $logs.CbsErrorCount -gt 0) { $ev += "CBS.log contains $($logs.CbsErrorCount) servicing error line(s)." }
         $findings.Add((New-WUTRootCause -Id 'RC-CBS-CORRUPTION' -Title 'Windows Component Store (WinSxS / CBS) Corruption' `
             -Severity 'Critical' -Confidence $(if ($str -and $str.DismCorrupt) { 96 } else { 88 }) -Category 'Servicing/CBS' `
-            -Explanation 'Missing manifests or corrupt component store entries prevent cumulative updates from installing cleanly.' `
-            -Evidence $ev -ErrorCodes @(Get-WUTDecodedSubset -Context $Context -Codes @('0x800f081f', '0x800f0831', '0x800f0988', '0x80073701', '0x80073712')) `
+            -Explanation 'Missing manifests, staging failures, or corrupt component store entries prevent cumulative updates from installing cleanly.' `
+            -Evidence $ev -ErrorCodes @(Get-WUTDecodedSubset -Context $Context -Codes @('0x800f0816', '0x800f081f', '0x800f0831', '0x800f0988', '0x80073701', '0x80073712')) `
             -RemediationIds @('REM-DISM-RESTORE', 'REM-SFC-SCAN')))
-        & $markCovered @('0x800f081f', '0x800f0831', '0x800f0988', '0x80073701', '0x80073712')
+        & $markCovered @('0x800f0816', '0x800f081f', '0x800f0831', '0x800f0988', '0x80073701', '0x80073712')
     }
 
     # 19. RC-PENDING-REBOOT
@@ -317,13 +317,15 @@ function Invoke-WUTCorrelator {
     }
 
     # 20. RC-WUCACHE-CORRUPT
-    if (($str -and $str.SoftwareDistGB -gt 5) -or (Test-WUTHasErrorCode -Context $Context -Codes @('0x80248007', '0x80248014', '0x8024800c', '0x80070002', '0x8024200d'))) {
+    $wuaHung = ($logs -and $logs.PSObject.Properties['WuaTimedOut'] -and $logs.WuaTimedOut)
+    if (($str -and $str.SoftwareDistGB -gt 5) -or $wuaHung -or (Test-WUTHasErrorCode -Context $Context -Codes @('0x80248007', '0x80248014', '0x8024800c', '0x80070002', '0x8024200d'))) {
         $ev = @()
         if ($str -and $str.SoftwareDistGB -gt 5) { $ev += "SoftwareDistribution cache is $($str.SoftwareDistGB) GB." }
+        if ($wuaHung) { $ev += "WUA COM History worker timed out (last stage: $($logs.WuaLastStage))." }
         if (Test-WUTHasErrorCode -Context $Context -Codes @('0x80248007', '0x80248014', '0x8024800c', '0x80070002')) { $ev += 'Logs contain DataStore/download cache corruption codes.' }
-        $findings.Add((New-WUTRootCause -Id 'RC-WUCACHE-CORRUPT' -Title 'Bloated or Corrupted Windows Update Cache (SoftwareDistribution)' `
-            -Severity 'High' -Confidence 80 -Category 'Cache' `
-            -Explanation 'Corrupted DataStore.edb or staged download files are causing scan/install failures. Resetting SoftwareDistribution and catroot2 rebuilds a clean cache.' `
+        $findings.Add((New-WUTRootCause -Id 'RC-WUCACHE-CORRUPT' -Title 'Bloated, Hung, or Corrupted Windows Update Cache (SoftwareDistribution)' `
+            -Severity 'High' -Confidence $(if ($wuaHung) { 88 } else { 80 }) -Category 'Cache' `
+            -Explanation 'Corrupted DataStore.edb or staged download files are causing WUA hangs or scan/install failures. Resetting SoftwareDistribution and catroot2 rebuilds a clean cache.' `
             -Evidence $ev -ErrorCodes @(Get-WUTDecodedSubset -Context $Context -Codes @('0x80248007', '0x80248014', '0x8024800c', '0x80070002', '0x8024200d')) `
             -RemediationIds @('REM-WUCACHE-RESET')))
         & $markCovered @('0x80248007', '0x80248014', '0x8024800c', '0x80070002', '0x8024200d')

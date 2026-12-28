@@ -569,6 +569,213 @@ function Invoke-WUTProcessWithTimeout {
     }
 }
 
+function Invoke-WUTWuaWorker {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('History', 'Offline', 'Online')]
+        [string]$Mode,
+        [int]$TimeoutSeconds = 60
+    )
+
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('WU-T-WUA-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $workerPath = Join-Path $tempDir 'worker.ps1'
+    $resultPath = Join-Path $tempDir 'result.json'
+    $stagePath = Join-Path $tempDir 'stages.jsonl'
+    $proc = $null
+    $stageLines = @()
+    $stageLast = ''
+
+    try {
+        $null = New-Item -ItemType Directory -Path $tempDir -Force -ErrorAction Stop
+        $workerCode = @"
+`$ErrorActionPreference = 'Stop'
+function Set-WuaStage([string]`$Name) {
+    `$entry = [PSCustomObject]@{ Timestamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); Stage = `$Name }
+    (`$entry | ConvertTo-Json -Compress) | Add-Content -LiteralPath '$stagePath' -Encoding UTF8
+}
+Set-WuaStage 'Worker started'
+try {
+    `$lastSearch = ''
+    `$lastInstall = ''
+    if ('$Mode' -eq 'History') {
+        Set-WuaStage 'Querying AutoUpdate timestamps'
+        try {
+            `$au = New-Object -ComObject Microsoft.Update.AutoUpdate
+            if (`$au.Results.LastSearchSuccessDate) { `$lastSearch = ([datetime]`$au.Results.LastSearchSuccessDate).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            if (`$au.Results.LastInstallationSuccessDate) { `$lastInstall = ([datetime]`$au.Results.LastInstallationSuccessDate).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+        } catch {}
+    }
+    Set-WuaStage 'Creating Microsoft.Update.Session'
+    `$session = New-Object -ComObject Microsoft.Update.Session
+    Set-WuaStage 'CreateUpdateSearcher'
+    `$searcher = `$session.CreateUpdateSearcher()
+    if ('$Mode' -eq 'History') {
+        Set-WuaStage 'GetTotalHistoryCount'
+        `$total = [int]`$searcher.GetTotalHistoryCount()
+        `$take = [Math]::Min(`$total, 200)
+        `$items = @()
+        if (`$take -gt 0) {
+            Set-WuaStage 'QueryHistory'
+            `$col = `$searcher.QueryHistory(0, `$take)
+            Set-WuaStage 'Enumerating history'
+            for (`$i = 0; `$i -lt `$col.Count; `$i++) {
+                `$e = `$col.Item(`$i)
+                `$hr = '0x{0:x8}' -f ([BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]`$e.HResult), 0))
+                `$uid = ''
+                try { `$uid = [string]`$e.UpdateIdentity.UpdateID } catch {}
+                `$items += [PSCustomObject]@{
+                    Date       = ([datetime]`$e.Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                    Operation  = [int]`$e.Operation
+                    ResultCode = [int]`$e.ResultCode
+                    HResult    = `$hr
+                    Title      = [string]`$e.Title
+                    UpdateId   = `$uid
+                }
+            }
+        }
+        `$outObj = [PSCustomObject]@{
+            Available              = `$true
+            Success                = `$true
+            TimedOut               = `$false
+            Mode                   = '$Mode'
+            Total                  = `$total
+            Inspected              = `$take
+            LastSearchSuccessDate  = `$lastSearch
+            LastInstallSuccessDate = `$lastInstall
+            History                = `$items
+            Error                  = ''
+        }
+    } else {
+        if ('$Mode' -eq 'Offline') {
+            `$searcher.Online = `$false
+            Set-WuaStage 'Offline Search'
+        } else {
+            Set-WuaStage 'Online Search'
+        }
+        `$res = `$searcher.Search("IsInstalled=0 and Type='Software'")
+        Set-WuaStage 'Enumerating updates'
+        `$uList = @()
+        `$maxU = [Math]::Min(30, [int]`$res.Updates.Count)
+        for (`$i = 0; `$i -lt `$maxU; `$i++) {
+            `$u = `$res.Updates.Item(`$i)
+            `$uList += [PSCustomObject]@{
+                Title        = [string]`$u.Title
+                KBs          = @(`$u.KBArticleIDs)
+                IsDownloaded = [bool]`$u.IsDownloaded
+                IsInstalled  = [bool]`$u.IsInstalled
+            }
+        }
+        `$outObj = [PSCustomObject]@{
+            Available   = `$true
+            Success     = `$true
+            TimedOut    = `$false
+            Mode        = '$Mode'
+            ResultCode  = [int]`$res.ResultCode
+            UpdateCount = [int]`$res.Updates.Count
+            Entries     = `$uList
+            Error       = ''
+        }
+    }
+    Set-WuaStage 'Writing result'
+    (`$outObj | ConvertTo-Json -Depth 7) | Set-Content -LiteralPath '$resultPath' -Encoding UTF8
+    Set-WuaStage 'Completed'
+    exit 0
+} catch {
+    Set-WuaStage ('Error: ' + `$_.Exception.Message)
+    ([PSCustomObject]@{ Available = `$false; Success = `$false; TimedOut = `$false; Mode = '$Mode'; Error = `$_.Exception.Message; History = @(); Entries = @() } | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath '$resultPath' -Encoding UTF8
+    exit 1
+}
+"@
+        Set-Content -LiteralPath $workerPath -Value $workerCode -Encoding UTF8
+        $psExe = Join-Path $PSHOME 'powershell.exe'
+        if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
+
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $psExe
+        $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$workerPath`""
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardError = $true
+
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        $null = $proc.Start()
+
+        $timeoutMs = [Math]::Max(5000, $TimeoutSeconds * 1000)
+        $exited = $proc.WaitForExit($timeoutMs)
+
+        if (Test-Path -LiteralPath $stagePath) {
+            $stageLines = @(Get-Content -LiteralPath $stagePath -ErrorAction SilentlyContinue)
+            if ($stageLines.Count -gt 0) {
+                try { $stageLast = ($stageLines[-1] | ConvertFrom-Json).Stage } catch {}
+            }
+        }
+
+        if (-not $exited) {
+            try { $proc.Kill() } catch {}
+            return [PSCustomObject]@{
+                Available              = $false
+                Success                = $false
+                TimedOut               = $true
+                Mode                   = $Mode
+                LastStage              = if ($stageLast) { $stageLast } else { 'Worker startup' }
+                Stages                 = $stageLines
+                LastSearchSuccessDate  = ''
+                LastInstallSuccessDate = ''
+                UpdateCount            = 0
+                ResultCode             = -1
+                History                = @()
+                Entries                = @()
+                Error                  = "WUA $Mode worker timed out after ${TimeoutSeconds}s (last stage: $(if ($stageLast) { $stageLast } else { 'Worker startup' }))."
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $resultPath)) {
+            $errOut = ''
+            try { $errOut = $proc.StandardError.ReadToEnd() } catch {}
+            return [PSCustomObject]@{
+                Available              = $false
+                Success                = $false
+                TimedOut               = $false
+                Mode                   = $Mode
+                LastStage              = $stageLast
+                Stages                 = $stageLines
+                LastSearchSuccessDate  = ''
+                LastInstallSuccessDate = ''
+                UpdateCount            = 0
+                ResultCode             = -1
+                History                = @()
+                Entries                = @()
+                Error                  = "WUA $Mode worker exited without output: $errOut"
+            }
+        }
+
+        $parsed = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $parsed | Add-Member -NotePropertyName LastStage -NotePropertyValue $stageLast -Force
+        $parsed | Add-Member -NotePropertyName Stages -NotePropertyValue $stageLines -Force
+        return $parsed
+    } catch {
+        return [PSCustomObject]@{
+            Available              = $false
+            Success                = $false
+            TimedOut               = $false
+            Mode                   = $Mode
+            LastStage              = $stageLast
+            Stages                 = $stageLines
+            LastSearchSuccessDate  = ''
+            LastInstallSuccessDate = ''
+            UpdateCount            = 0
+            ResultCode             = -1
+            History                = @()
+            Entries                = @()
+            Error                  = $_.Exception.Message
+        }
+    } finally {
+        if ($null -ne $proc) { try { $proc.Dispose() } catch {} }
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-WUTDefaultProviders {
     $isWin = Test-WUTIsWindowsPlatform
 
@@ -1027,72 +1234,21 @@ function Get-WUTDefaultProviders {
         }
 
         GetWuaHistory = {
+            param([int]$TimeoutSeconds = 60)
             if (-not $isWin) { return $null }
-            try {
-                $au = New-Object -ComObject Microsoft.Update.AutoUpdate
-                $lastSearch = ''
-                $lastInstall = ''
-                try { if ($au.Results.LastSearchSuccessDate) { $lastSearch = ([datetime]$au.Results.LastSearchSuccessDate).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } } catch {}
-                try { if ($au.Results.LastInstallationSuccessDate) { $lastInstall = ([datetime]$au.Results.LastInstallationSuccessDate).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } } catch {}
-                $session = New-Object -ComObject Microsoft.Update.Session
-                $searcher = $session.CreateUpdateSearcher()
-                $count = $searcher.GetTotalHistoryCount()
-                $take = [Math]::Min($count, 25)
-                $items = @()
-                if ($take -gt 0) {
-                    $hist = $searcher.QueryHistory(0, $take)
-                    foreach ($h in $hist) {
-                        $items += [PSCustomObject]@{
-                            Date       = $h.Date.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-                            Title      = [string]$h.Title
-                            ResultCode = [int]$h.ResultCode
-                            HResult    = ('0x{0:x8}' -f ([BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$h.HResult), 0)))
-                        }
-                    }
-                }
-                return [PSCustomObject]@{
-                    Available               = $true
-                    LastSearchSuccessDate   = $lastSearch
-                    LastInstallSuccessDate  = $lastInstall
-                    History                 = $items
-                }
-            } catch {
-                return [PSCustomObject]@{
-                    Available              = $false
-                    Error                  = $_.Exception.Message
-                    LastSearchSuccessDate  = ''
-                    LastInstallSuccessDate = ''
-                    History                = @()
-                }
-            }
+            return (Invoke-WUTWuaWorker -Mode 'History' -TimeoutSeconds $TimeoutSeconds)
+        }
+
+        InvokeWuaOfflineSearch = {
+            param([int]$TimeoutSeconds = 60)
+            if (-not $isWin) { return $null }
+            return (Invoke-WUTWuaWorker -Mode 'Offline' -TimeoutSeconds $TimeoutSeconds)
         }
 
         InvokeWuaSearch = {
             param([int]$TimeoutSeconds = 90)
             if (-not $isWin) { return $null }
-            try {
-                $job = Start-Job -ScriptBlock {
-                    $session = New-Object -ComObject Microsoft.Update.Session
-                    $searcher = $session.CreateUpdateSearcher()
-                    $res = $searcher.Search("IsInstalled=0 and Type='Software'")
-                    return [PSCustomObject]@{
-                        Success      = $true
-                        UpdateCount  = $res.Updates.Count
-                        ResultCode   = [int]$res.ResultCode
-                        Error        = ''
-                    }
-                }
-                if (-not (Wait-Job -Job $job -Timeout $TimeoutSeconds)) {
-                    Stop-Job -Job $job -ErrorAction SilentlyContinue
-                    Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
-                    return [PSCustomObject]@{ Success = $false; UpdateCount = 0; ResultCode = -1; Error = "WUA search timed out after ${TimeoutSeconds}s" }
-                }
-                $output = Receive-Job -Job $job
-                Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
-                return $output
-            } catch {
-                return [PSCustomObject]@{ Success = $false; UpdateCount = 0; ResultCode = -1; Error = $_.Exception.Message }
-            }
+            return (Invoke-WUTWuaWorker -Mode 'Online' -TimeoutSeconds $TimeoutSeconds)
         }
 
         InvokeSystemProbe = {

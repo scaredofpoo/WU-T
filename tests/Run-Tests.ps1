@@ -67,6 +67,7 @@ $modules = @(
     'Diagnostics/06-StorageAndServicing.ps1',
     'Diagnostics/07-LogsAndHistory.ps1',
     'Analysis/Correlator.ps1',
+    'Analysis/Comparator.ps1',
     'Remediation/Remediator.ps1',
     'Reporting/ConsoleReporter.ps1',
     'Reporting/JsonAndBundleReporter.ps1',

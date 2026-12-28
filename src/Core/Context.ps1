@@ -69,7 +69,7 @@ function New-WUTContext {
 
     $ctx = [PSCustomObject]@{
         ToolName             = 'WU-T (Windows Update Troubleshooter)'
-        ToolVersion          = '1.1.1'
+        ToolVersion          = '1.2.0'
         RunId                = $runId
         StartedAtUtc         = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         CompletedAtUtc       = ''
@@ -84,6 +84,9 @@ function New-WUTContext {
         Baseline             = $baseline
         Options              = [PSCustomObject]@{
             Deep               = [bool]($Options['Deep'])
+            OfflineSearch      = [bool]($Options['OfflineSearch'])
+            Checks             = if ($Options.ContainsKey('Checks') -and $null -ne $Options['Checks'] -and @($Options['Checks']).Count -gt 0) { @($Options['Checks']) } else { @('All') }
+            CompareWith        = if ($Options.ContainsKey('CompareWith')) { [string]$Options['CompareWith'] } else { '' }
             TestProxyRaw       = $rawTestProxy
             TestProxyDisplay   = Invoke-WUTSanitizeProxyUrl -Value $rawTestProxy
             TestDirect         = [bool]($Options['TestDirect'])
@@ -102,6 +105,7 @@ function New-WUTContext {
             ConfigPath         = $configPath
             OutputPath         = $outputPath
             TimeoutSeconds     = if ($Options.ContainsKey('TimeoutSeconds') -and $Options['TimeoutSeconds']) { [int]$Options['TimeoutSeconds'] } else { 15 }
+            WuaTimeoutSeconds  = if ($Options.ContainsKey('WuaTimeoutSeconds') -and $Options['WuaTimeoutSeconds']) { [int]$Options['WuaTimeoutSeconds'] } else { 60 }
         }
         DetectedMode         = 'Unknown'
         ProxyState           = $null
@@ -111,6 +115,7 @@ function New-WUTContext {
         StorageState         = $null
         LogsState            = $null
         NetworkEscalation    = $null
+        ComparisonReport     = $null
         ABSummary            = @()
         CachedHotFixes       = $null
         Checks               = New-Object System.Collections.Generic.List[object]

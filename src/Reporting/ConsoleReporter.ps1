@@ -131,6 +131,28 @@ function Write-WUTConsoleReport {
         }
     }
 
+    # Server Comparison (vs Working Server) if -CompareWith was used
+    if ($null -ne $Context.ComparisonReport) {
+        $cr = $Context.ComparisonReport
+        Write-Host ''
+        Write-Host ("SERVER COMPARISON (vs {0}):" -f (& $esc $cr.WorkingHostname)) -ForegroundColor White
+        Write-Host ("  " + (& $esc $cr.Summary)) -ForegroundColor $(if ($cr.CriticalDifferences -gt 0) { 'Red' } elseif ($cr.TotalDifferences -gt 0) { 'Yellow' } else { 'Green' })
+        if ($cr.Differences.Count -gt 0) {
+            Write-Host ("  {0,-9} {1,-16} {2,-26} {3,-22} {4}" -f 'Impact', 'Category', 'Setting', 'Working', 'Current') -ForegroundColor DarkGray
+            foreach ($df in ($cr.Differences | Select-Object -First 15)) {
+                $dc = switch ($df.Impact) { 'Critical' { 'Red' } 'High' { 'Red' } 'Medium' { 'Yellow' } default { 'Gray' } }
+                $itemShort = if ($df.Item.Length -gt 25) { $df.Item.Substring(0, 22) + '...' } else { $df.Item }
+                $wVal = & $esc $df.WorkingServer
+                $cVal = & $esc $df.CurrentServer
+                if ($wVal.Length -gt 21) { $wVal = $wVal.Substring(0, 18) + '...' }
+                Write-Host ("  {0,-9} {1,-16} {2,-26} {3,-22} {4}" -f "[$($df.Impact.ToUpperInvariant())]", $df.Category, $itemShort, $wVal, $cVal) -ForegroundColor $dc
+            }
+            if ($cr.Differences.Count -gt 15) {
+                Write-Host ("  ... and $($cr.Differences.Count - 15) more difference(s) in report.html / report.json.") -ForegroundColor DarkGray
+            }
+        }
+    }
+
     # Remediation Outcomes if any ran
     if ($Context.RemediationOutcomes.Count -gt 0) {
         Write-Host ''

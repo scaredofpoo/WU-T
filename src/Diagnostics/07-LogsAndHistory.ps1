@@ -1,4 +1,4 @@
-# WU-T Diagnostic Module 07: Event Logs, ReportingEvents.log, CBS.log, Legacy WindowsUpdate.log, WUA API
+# WU-T Diagnostic Module 07: Event Logs (Active vs Historical), ReportingEvents.log, CBS/DPX, Legacy Log, Out-of-Process WUA Worker
 
 function Invoke-WUTDiagLogsAndHistory {
     param([Parameter(Mandatory = $true)][object]$Context)
@@ -20,9 +20,27 @@ function Invoke-WUTDiagLogsAndHistory {
         }
     }
 
-    # 1. WindowsUpdateClient Operational Event Log (IDs 19,20,25,31,41,43,44)
-    $wuEvents = @(& $p.GetEventLogEntries -LogName 'Microsoft-Windows-WindowsUpdateClient/Operational' -StartTime $since -MaxEvents 50 -Ids @(19, 20, 25, 31, 41, 43, 44))
+    # 1. WindowsUpdateClient Operational Event Log (IDs 19,20,25,26,31,41,43,44)
+    $wuEvents = @(& $p.GetEventLogEntries -LogName 'Microsoft-Windows-WindowsUpdateClient/Operational' -StartTime $since -MaxEvents 80 -Ids @(19, 20, 25, 26, 31, 41, 43, 44))
     $wuFailEvents = @($wuEvents | Where-Object { $_.Id -in @(20, 25, 31) -or $_.Level -match '(?i)Error|Warning' })
+    $wuSuccessEvents = @($wuEvents | Where-Object { $_.Id -in @(19, 26) })
+
+    $latestFailureTime = $null
+    foreach ($fe in $wuFailEvents) {
+        try {
+            $ft = [datetime]::Parse([string]$fe.TimeCreated, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+            if ($null -eq $latestFailureTime -or $ft -gt $latestFailureTime) { $latestFailureTime = $ft }
+        } catch {}
+    }
+    $latestSuccessTime = $null
+    foreach ($se in $wuSuccessEvents) {
+        try {
+            $st = [datetime]::Parse([string]$se.TimeCreated, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind)
+            if ($null -eq $latestSuccessTime -or $st -gt $latestSuccessTime) { $latestSuccessTime = $st }
+        } catch {}
+    }
+    $failuresHistoricalOnly = ($null -ne $latestFailureTime -and $null -ne $latestSuccessTime -and $latestSuccessTime -gt $latestFailureTime)
+
     foreach ($ev in $wuEvents) {
         $codes = Extract-WUTErrorCodesFromText -Text ([string]$ev.Message)
         foreach ($c in $codes) { & $recordCode $c }
@@ -92,13 +110,19 @@ function Invoke-WUTDiagLogsAndHistory {
     }
     $repFailures = @($repFailuresList.ToArray())
 
-    # 5. CBS.log tail analysis (collect unique CBS codes in a single pass)
+    # 5. CBS.log tail analysis (single pass including 0x800f0816 / Failed to stage execution chain / DPX progress)
     $cbsLines = @(& $p.GetFileContentTail -Path 'C:\Windows\Logs\CBS\CBS.log' -TailLines 300)
     $cbsErrorsList = New-Object System.Collections.Generic.List[string]
     $cbsCodesList = New-Object System.Collections.Generic.List[string]
     $cbsCodesSeen = @{}
+    $dpxCount = 0
+    $lastDpxLine = ''
     foreach ($line in $cbsLines) {
-        if ($line -match '(?i),\s*Error\s|CBS_E_|0x800f[0-9a-f]{4}|0x800737[0-9a-f]{2}|STATUS_') {
+        if ($line -match 'DPX progress:') {
+            $dpxCount++
+            $lastDpxLine = $line.Trim()
+        }
+        if ($line -match '(?i),\s*Error\s|CBS_E_|0x800f[0-9a-f]{4}|0x800737[0-9a-f]{2}|STATUS_|Failed to stage execution chain') {
             $cbsErrorsList.Add($line.Trim())
             $codes = Extract-WUTErrorCodesFromText -Text $line
             foreach ($c in $codes) {
@@ -125,17 +149,69 @@ function Invoke-WUTDiagLogsAndHistory {
     }
     $legacyWuErrors = @($legacyWuErrorsList.ToArray())
 
-    # 7. WUA COM History (read-only)
-    $wuaHist = & $p.GetWuaHistory
-    if ($null -ne $wuaHist -and $wuaHist.Available) {
-        foreach ($h in $wuaHist.History) {
-            if ($h.HResult -and $h.HResult -ne '0x00000000') {
-                & $recordCode ([string]$h.HResult)
+    # 7. Out-of-process WUA COM History (with timeout + stage trace + deduplicated per-update install summary)
+    $wuaTimeout = if ($Context.Options.WuaTimeoutSeconds) { [int]$Context.Options.WuaTimeoutSeconds } else { 60 }
+    $wuaHist = & $p.GetWuaHistory $wuaTimeout
+    $wuaTimedOut = $false
+    $wuaLastStage = ''
+    $wuaInstallSummary = $null
+    if ($null -ne $wuaHist) {
+        if ($wuaHist.PSObject.Properties['TimedOut'] -and $wuaHist.TimedOut) {
+            $wuaTimedOut = $true
+            $wuaLastStage = if ($wuaHist.PSObject.Properties['LastStage']) { [string]$wuaHist.LastStage } else { '' }
+            Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-005' -Category 'Logs/History' `
+                -Name 'WUA COM Responsiveness' -Status 'Critical' `
+                -Summary "WUA History worker timed out after ${wuaTimeout}s (last stage: $wuaLastStage). Only child worker was stopped." `
+                -Details 'WUA COM hang during QueryHistory/GetTotalHistoryCount strongly suggests a locked or corrupt SoftwareDistribution\DataStore.edb.' `
+                -Evidence @{ LastStage = $wuaLastStage; TimeoutSeconds = $wuaTimeout } `
+                -RemediationIds @('REM-WUCACHE-RESET'))
+        } elseif ($wuaHist.Available) {
+            foreach ($h in $wuaHist.History) {
+                if ($h.HResult -and $h.HResult -ne '0x00000000') {
+                    & $recordCode ([string]$h.HResult)
+                }
+            }
+            # Deduplicate installation operations (Operation == 1) by UpdateId/Title -> latest ResultCode per update
+            $installOps = @($wuaHist.History | Where-Object { $null -ne $_ -and (-not $_.PSObject.Properties['Operation'] -or [int]$_.Operation -eq 1) })
+            if ($installOps.Count -gt 0) {
+                $grouped = @($installOps | Group-Object {
+                    if ($_.PSObject.Properties['UpdateId'] -and -not [string]::IsNullOrEmpty([string]$_.UpdateId)) { [string]$_.UpdateId } else { [string]$_.Title }
+                })
+                $latestPerUpdate = @($grouped | ForEach-Object { $_.Group | Sort-Object Date -Descending | Select-Object -First 1 })
+                $succCnt = @($latestPerUpdate | Where-Object { [int]$_.ResultCode -eq 2 }).Count
+                $partCnt = @($latestPerUpdate | Where-Object { [int]$_.ResultCode -eq 3 }).Count
+                $failCnt = @($latestPerUpdate | Where-Object { [int]$_.ResultCode -in @(4, 5) }).Count
+                $wuaInstallSummary = [PSCustomObject]@{
+                    DistinctUpdates = $latestPerUpdate.Count
+                    Succeeded       = $succCnt
+                    Partial         = $partCnt
+                    FailedOrAborted = $failCnt
+                    LatestEntries   = @($latestPerUpdate | Sort-Object Date -Descending | Select-Object -First 15)
+                }
             }
         }
     }
 
-    # 8. Deep mode: live WUA Search Probe + ETL merge (2016+)
+    # 8. Offline Cached Metadata Search (-OfflineSearch or -Deep)
+    $offlineSearchResult = $null
+    if (($Context.Options.OfflineSearch -or $Context.Options.Deep) -and $p.ContainsKey('InvokeWuaOfflineSearch') -and $null -ne $p.InvokeWuaOfflineSearch) {
+        $offlineSearchResult = & $p.InvokeWuaOfflineSearch $wuaTimeout
+        if ($null -ne $offlineSearchResult) {
+            if ($offlineSearchResult.Success) {
+                $dlCount = @($offlineSearchResult.Entries | Where-Object { $_.IsDownloaded }).Count
+                Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-OFFLINE-WUA' -Category 'Logs/History' `
+                    -Name 'Offline Cached Update Search' -Status 'Info' `
+                    -Summary "Offline cache shows $($offlineSearchResult.UpdateCount) applicable update(s) ($dlCount already downloaded locally)." `
+                    -Evidence @{ UpdateCount = $offlineSearchResult.UpdateCount; DownloadedCount = $dlCount; ResultCode = $offlineSearchResult.ResultCode })
+            } else {
+                Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-OFFLINE-WUA' -Category 'Logs/History' `
+                    -Name 'Offline Cached Update Search' -Status 'Warning' `
+                    -Summary "Offline WUA search failed: $($offlineSearchResult.Error)")
+            }
+        }
+    }
+
+    # 9. Deep mode: live Online WUA Search Probe + ETL merge (2016+)
     $deepSearchResult = $null
     $deepEtlMerged = $false
     if ($Context.Options.Deep) {
@@ -183,13 +259,20 @@ function Invoke-WUTDiagLogsAndHistory {
     }
     $decodedErrors = @($decodedErrorsList.ToArray())
 
-    # Summarize Event Log / ReportingEvents / CBS checks
+    # Summarize Event Log / ReportingEvents (distinguishing Active vs Historical failures!)
     if ($wuFailEvents.Count -gt 0 -or $repFailures.Count -gt 0) {
         $topCodes = @($decodedErrors | Select-Object -First 4 | ForEach-Object { "$($_.Code) ($($_.Symbol), x$($_.Count))" }) -join '; '
-        Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-001' -Category 'Logs/History' `
-            -Name 'Windows Update Failure History' -Status 'Fail' `
-            -Summary "$($wuFailEvents.Count) WU event failure(s), $($repFailures.Count) ReportingEvents failure(s). Top: $topCodes" `
-            -ErrorCodes @($decodedErrors | Select-Object -First 8 | ForEach-Object { $_.Code }))
+        if ($failuresHistoricalOnly -and $repFailures.Count -eq 0) {
+            Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-001' -Category 'Logs/History' `
+                -Name 'Windows Update Failure History' -Status 'Info' `
+                -Summary "Historical failures only ($($wuFailEvents.Count) earlier event(s)); a newer successful scan/install occurred at $($latestSuccessTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')). Top historical: $topCodes" `
+                -ErrorCodes @($decodedErrors | Select-Object -First 8 | ForEach-Object { $_.Code }))
+        } else {
+            Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-001' -Category 'Logs/History' `
+                -Name 'Windows Update Failure History' -Status 'Fail' `
+                -Summary "$($wuFailEvents.Count) WU event failure(s), $($repFailures.Count) ReportingEvents failure(s). Top: $topCodes" `
+                -ErrorCodes @($decodedErrors | Select-Object -First 8 | ForEach-Object { $_.Code }))
+        }
     } else {
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-001' -Category 'Logs/History' `
             -Name 'Windows Update Failure History' -Status 'Pass' `
@@ -204,14 +287,16 @@ function Invoke-WUTDiagLogsAndHistory {
     }
 
     if ($cbsErrors.Count -gt 0) {
+        $dpxNote = if ($dpxCount -gt 0) { " (DPX progress entries: $dpxCount)" } else { '' }
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-003' -Category 'Logs/History' `
             -Name 'CBS.log Servicing Errors' -Status 'Fail' `
-            -Summary "Found $($cbsErrors.Count) error line(s) in CBS.log tail." `
+            -Summary "Found $($cbsErrors.Count) error/staging line(s) in CBS.log tail${dpxNote}." `
             -Details ($cbsErrors | Select-Object -First 5 | Out-String).Trim() `
             -ErrorCodes $cbsCodes -RemediationIds @('REM-DISM-RESTORE'))
     } else {
+        $dpxNote = if ($dpxCount -gt 0) { " ($dpxCount DPX progress entries; last: $lastDpxLine)" } else { '' }
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-003' -Category 'Logs/History' `
-            -Name 'CBS.log Servicing Errors' -Status 'Pass' -Summary 'No recent CBS.log errors detected.')
+            -Name 'CBS.log Servicing Errors' -Status 'Pass' -Summary "No recent CBS.log errors detected${dpxNote}.")
     }
 
     if ($legacyWuErrors.Count -gt 0) {
@@ -223,19 +308,26 @@ function Invoke-WUTDiagLogsAndHistory {
     $sortedTimeline = @($timeline.ToArray() | Sort-Object Timestamp -Descending | Select-Object -First 50)
 
     $Context.LogsState = [PSCustomObject]@{
-        WuEventsCount       = $wuEvents.Count
-        WuFailEventsCount   = $wuFailEvents.Count
-        ReportingFailCount  = $repFailures.Count
-        SchannelErrorCount  = $schannelEvents.Count
-        CbsErrorCount       = $cbsErrors.Count
-        LegacyWuErrorCount  = $legacyWuErrors.Count
-        CbsErrorSample      = @($cbsErrors | Select-Object -First 15)
-        LegacyWuErrorSample = @($legacyWuErrors | Select-Object -First 15)
-        DecodedErrors       = $decodedErrors
-        Timeline            = $sortedTimeline
-        WuaHistory          = $wuaHist
-        DeepSearchResult    = $deepSearchResult
-        DeepEtlMerged       = $deepEtlMerged
+        WuEventsCount          = $wuEvents.Count
+        WuFailEventsCount      = $wuFailEvents.Count
+        FailuresHistoricalOnly = $failuresHistoricalOnly
+        ReportingFailCount     = $repFailures.Count
+        SchannelErrorCount     = $schannelEvents.Count
+        CbsErrorCount          = $cbsErrors.Count
+        DpxProgressCount       = $dpxCount
+        LastDpxProgress        = $lastDpxLine
+        LegacyWuErrorCount     = $legacyWuErrors.Count
+        CbsErrorSample         = @($cbsErrors | Select-Object -First 15)
+        LegacyWuErrorSample    = @($legacyWuErrors | Select-Object -First 15)
+        DecodedErrors          = $decodedErrors
+        Timeline               = $sortedTimeline
+        WuaHistory             = $wuaHist
+        WuaTimedOut            = $wuaTimedOut
+        WuaLastStage           = $wuaLastStage
+        WuaInstallSummary      = $wuaInstallSummary
+        OfflineSearchResult    = $offlineSearchResult
+        DeepSearchResult       = $deepSearchResult
+        DeepEtlMerged          = $deepEtlMerged
     }
 
     $Context.RawArtifacts['cbs-errors.txt'] = ($cbsErrors -join "`r`n")

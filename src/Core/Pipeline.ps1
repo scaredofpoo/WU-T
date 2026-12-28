@@ -7,14 +7,43 @@ function Invoke-WUTDiagnosticPipeline {
     )
 
     $ctx = New-WUTContext -Options $Options -Providers $Providers
-    Invoke-WUTDiagSystemAndOS -Context $ctx
-    Invoke-WUTDiagPolicyAndWSUS -Context $ctx
-    Invoke-WUTDiagProxyAndNetwork -Context $ctx
-    Invoke-WUTDiagEndpointAndTLS -Context $ctx
-    Invoke-WUTDiagServicesAndBITS -Context $ctx
-    Invoke-WUTDiagStorageAndServicing -Context $ctx
-    Invoke-WUTDiagLogsAndHistory -Context $ctx
+
+    $requested = @()
+    if ($ctx.Options.Checks -and $ctx.Options.Checks.Count -gt 0) {
+        foreach ($c in $ctx.Options.Checks) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$c)) {
+                $requested += ([string]$c).Trim().ToLowerInvariant()
+            }
+        }
+    }
+    $runAll = ($requested.Count -eq 0 -or ($requested -contains 'all'))
+    $wantSystem   = $runAll -or ($requested -contains 'system')
+    $wantPolicy   = $runAll -or ($requested -contains 'policy') -or ($requested -contains 'wsus')
+    $wantProxy    = $runAll -or ($requested -contains 'proxy')
+    $wantNetwork  = $runAll -or ($requested -contains 'network') -or ($requested -contains 'endpoints') -or ($requested -contains 'tls')
+    $wantServices = $runAll -or ($requested -contains 'services') -or ($requested -contains 'bits')
+    $wantStorage  = $runAll -or ($requested -contains 'storage') -or ($requested -contains 'servicing')
+    $wantLogs     = $runAll -or ($requested -contains 'logs') -or ($requested -contains 'history')
+
+    # Network endpoint matrix depends on PolicyState (WSUS URL/mode) and ProxyState
+    if ($wantNetwork) {
+        $wantPolicy = $true
+        $wantProxy = $true
+    }
+
+    if ($wantSystem)   { Invoke-WUTDiagSystemAndOS -Context $ctx }
+    if ($wantPolicy)   { Invoke-WUTDiagPolicyAndWSUS -Context $ctx }
+    if ($wantProxy)    { Invoke-WUTDiagProxyAndNetwork -Context $ctx }
+    if ($wantNetwork)  { Invoke-WUTDiagEndpointAndTLS -Context $ctx }
+    if ($wantServices) { Invoke-WUTDiagServicesAndBITS -Context $ctx }
+    if ($wantStorage)  { Invoke-WUTDiagStorageAndServicing -Context $ctx }
+    if ($wantLogs)     { Invoke-WUTDiagLogsAndHistory -Context $ctx }
+
     Invoke-WUTCorrelator -Context $ctx
+
+    if (-not [string]::IsNullOrWhiteSpace($ctx.Options.CompareWith)) {
+        Invoke-WUTServerComparison -Context $ctx
+    }
 
     $ctx._StartedTimer.Stop()
     $ctx.DurationSeconds = $ctx._StartedTimer.Elapsed.TotalSeconds

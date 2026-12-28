@@ -17,40 +17,50 @@ function Start-WUTInteractiveMenu {
         Write-Host '  2. Run Deep Diagnosis (DISM ScanHealth + WUA Probe + ETL Merge)'
         Write-Host '  3. Run Proxy A/B Comparison Tester (Alternate Proxy / Direct)'
         Write-Host '  4. Run NT AUTHORITY\SYSTEM Proxy Probe (Admin only)'
-        Write-Host '  5. View Ranked Root Causes & Decoded Errors'
-        Write-Host '  6. Launch Guided Tiered Remediation Wizard (with WhatIf preview)'
-        Write-Host '  7. Generate / View Network Team Escalation Brief'
-        Write-Host '  8. Export Diagnostic Support Bundle (.zip)'
-        Write-Host '  9. Exit'
+        Write-Host '  5. Run Offline Cached Update Search (WUA Local DB)'
+        Write-Host '  6. Compare Against a Working Server (report.json)'
+        Write-Host '  7. View Ranked Root Causes & Decoded Errors'
+        Write-Host '  8. Launch Guided Tiered Remediation Wizard (with WhatIf preview)'
+        Write-Host '  9. Generate / View Network Team Escalation Brief'
+        Write-Host ' 10. Export Diagnostic Support Bundle (.zip)'
+        Write-Host ' 11. Exit'
         Write-Host '-------------------------------------------------------------------------' -ForegroundColor DarkGray
 
-        $choice = Read-Host 'Select an option [1-9]'
-        if ($null -eq $choice) { $choice = '9' }
+        $choice = Read-Host 'Select an option [1-11]'
+        if ($null -eq $choice) { $choice = '11' }
         switch ($choice.Trim()) {
             '1' {
                 $opts = @{
-                    Deep         = $false
-                    TestProxy    = $lastCtx.Options.TestProxyRaw
-                    TestDirect   = $lastCtx.Options.TestDirect
-                    TestAsSystem = $false
-                    ConsoleOnly  = $lastCtx.Options.ConsoleOnly
-                    Redact       = $lastCtx.Options.Redact
-                    ConfigPath   = $lastCtx.Options.ConfigPath
-                    OutputPath   = $lastCtx.Options.OutputPath
+                    Deep              = $false
+                    OfflineSearch     = $false
+                    Checks            = $lastCtx.Options.Checks
+                    CompareWith       = $lastCtx.Options.CompareWith
+                    WuaTimeoutSeconds = $lastCtx.Options.WuaTimeoutSeconds
+                    TestProxy         = $lastCtx.Options.TestProxyRaw
+                    TestDirect        = $lastCtx.Options.TestDirect
+                    TestAsSystem      = $false
+                    ConsoleOnly       = $lastCtx.Options.ConsoleOnly
+                    Redact            = $lastCtx.Options.Redact
+                    ConfigPath        = $lastCtx.Options.ConfigPath
+                    OutputPath        = $lastCtx.Options.OutputPath
                 }
                 $lastCtx = Invoke-WUTDiagnosticPipeline -Options $opts -Providers $lastCtx.Providers
                 Write-WUTConsoleReport -Context $lastCtx
             }
             '2' {
                 $opts = @{
-                    Deep         = $true
-                    TestProxy    = $lastCtx.Options.TestProxyRaw
-                    TestDirect   = $lastCtx.Options.TestDirect
-                    TestAsSystem = $lastCtx.Options.TestAsSystem
-                    ConsoleOnly  = $lastCtx.Options.ConsoleOnly
-                    Redact       = $lastCtx.Options.Redact
-                    ConfigPath   = $lastCtx.Options.ConfigPath
-                    OutputPath   = $lastCtx.Options.OutputPath
+                    Deep              = $true
+                    OfflineSearch     = $true
+                    Checks            = $lastCtx.Options.Checks
+                    CompareWith       = $lastCtx.Options.CompareWith
+                    WuaTimeoutSeconds = $lastCtx.Options.WuaTimeoutSeconds
+                    TestProxy         = $lastCtx.Options.TestProxyRaw
+                    TestDirect        = $lastCtx.Options.TestDirect
+                    TestAsSystem      = $lastCtx.Options.TestAsSystem
+                    ConsoleOnly       = $lastCtx.Options.ConsoleOnly
+                    Redact            = $lastCtx.Options.Redact
+                    ConfigPath        = $lastCtx.Options.ConfigPath
+                    OutputPath        = $lastCtx.Options.OutputPath
                 }
                 $lastCtx = Invoke-WUTDiagnosticPipeline -Options $opts -Providers $lastCtx.Providers
                 Write-WUTConsoleReport -Context $lastCtx
@@ -60,14 +70,16 @@ function Start-WUTInteractiveMenu {
                 if ($null -eq $pUrl) { $pUrl = '' }
                 $dAns = Read-Host 'Also test DIRECT (no proxy)? [Y/N]'
                 $opts = @{
-                    Deep         = $false
-                    TestProxy    = $pUrl.Trim()
-                    TestDirect   = ($dAns -match '^(?i)y')
-                    TestAsSystem = $false
-                    ConsoleOnly  = $lastCtx.Options.ConsoleOnly
-                    Redact       = $lastCtx.Options.Redact
-                    ConfigPath   = $lastCtx.Options.ConfigPath
-                    OutputPath   = $lastCtx.Options.OutputPath
+                    Deep              = $false
+                    CompareWith       = $lastCtx.Options.CompareWith
+                    WuaTimeoutSeconds = $lastCtx.Options.WuaTimeoutSeconds
+                    TestProxy         = $pUrl.Trim()
+                    TestDirect        = ($dAns -match '^(?i)y')
+                    TestAsSystem      = $false
+                    ConsoleOnly       = $lastCtx.Options.ConsoleOnly
+                    Redact            = $lastCtx.Options.Redact
+                    ConfigPath        = $lastCtx.Options.ConfigPath
+                    OutputPath        = $lastCtx.Options.OutputPath
                 }
                 $lastCtx = Invoke-WUTDiagnosticPipeline -Options $opts -Providers $lastCtx.Providers
                 Write-WUTConsoleReport -Context $lastCtx
@@ -77,20 +89,50 @@ function Start-WUTInteractiveMenu {
                     Write-Host '  [WARN] -TestAsSystem requires Administrator elevation.' -ForegroundColor Yellow
                 } else {
                     $opts = @{
-                        Deep         = $false
-                        TestProxy    = $lastCtx.Options.TestProxyRaw
-                        TestDirect   = $lastCtx.Options.TestDirect
-                        TestAsSystem = $true
-                        ConsoleOnly  = $lastCtx.Options.ConsoleOnly
-                        Redact       = $lastCtx.Options.Redact
-                        ConfigPath   = $lastCtx.Options.ConfigPath
-                        OutputPath   = $lastCtx.Options.OutputPath
+                        Deep              = $false
+                        CompareWith       = $lastCtx.Options.CompareWith
+                        WuaTimeoutSeconds = $lastCtx.Options.WuaTimeoutSeconds
+                        TestProxy         = $lastCtx.Options.TestProxyRaw
+                        TestDirect        = $lastCtx.Options.TestDirect
+                        TestAsSystem      = $true
+                        ConsoleOnly       = $lastCtx.Options.ConsoleOnly
+                        Redact            = $lastCtx.Options.Redact
+                        ConfigPath        = $lastCtx.Options.ConfigPath
+                        OutputPath        = $lastCtx.Options.OutputPath
                     }
                     $lastCtx = Invoke-WUTDiagnosticPipeline -Options $opts -Providers $lastCtx.Providers
                     Write-WUTConsoleReport -Context $lastCtx
                 }
             }
             '5' {
+                $opts = @{
+                    Deep              = $false
+                    OfflineSearch     = $true
+                    Checks            = @('Logs')
+                    WuaTimeoutSeconds = $lastCtx.Options.WuaTimeoutSeconds
+                    ConsoleOnly       = $lastCtx.Options.ConsoleOnly
+                    Redact            = $lastCtx.Options.Redact
+                    ConfigPath        = $lastCtx.Options.ConfigPath
+                    OutputPath        = $lastCtx.Options.OutputPath
+                }
+                $lastCtx = Invoke-WUTDiagnosticPipeline -Options $opts -Providers $lastCtx.Providers
+                Write-WUTConsoleReport -Context $lastCtx
+            }
+            '6' {
+                $cmpPath = Read-Host 'Enter path to working server report.json'
+                if ($null -eq $cmpPath -or [string]::IsNullOrWhiteSpace($cmpPath)) {
+                    Write-Host '  [WARN] No path provided.' -ForegroundColor Yellow
+                } else {
+                    try {
+                        $lastCtx.Options.CompareWith = $cmpPath.Trim()
+                        Invoke-WUTServerComparison -Context $lastCtx
+                        Write-WUTConsoleReport -Context $lastCtx
+                    } catch {
+                        Write-Host ("  [FAIL] Comparison failed: " + $_.Exception.Message) -ForegroundColor Red
+                    }
+                }
+            }
+            '7' {
                 Write-WUTConsoleReport -Context $lastCtx
                 if ($lastCtx.LogsState -and $lastCtx.LogsState.DecodedErrors.Count -gt 0) {
                     Write-Host 'DECODED ERROR CODES:' -ForegroundColor White
@@ -99,7 +141,7 @@ function Start-WUTInteractiveMenu {
                     }
                 }
             }
-            '6' {
+            '8' {
                 $previewAns = Read-Host 'Preview with -WhatIf dry-run first? [Y/N]'
                 if ($previewAns -match '^(?i)y') {
                     Invoke-WUTRemediation -Context $lastCtx -WhatIfMode
@@ -111,7 +153,7 @@ function Start-WUTInteractiveMenu {
                     Write-WUTConsoleReport -Context $lastCtx
                 }
             }
-            '7' {
+            '9' {
                 $md = New-WUTNetworkEscalationMarkdown -Context $lastCtx
                 if ([string]::IsNullOrEmpty($md)) {
                     Write-Host '  [PASS] No external network/proxy/firewall/WSUS escalation required.' -ForegroundColor Green
@@ -120,7 +162,7 @@ function Start-WUTInteractiveMenu {
                     Write-Host $md
                 }
             }
-            '8' {
+            '10' {
                 if (-not $lastCtx.ReportDirectory -or -not (Test-Path -LiteralPath $lastCtx.ReportDirectory)) {
                     $null = Write-WUTAllReports -Context $lastCtx
                 }
@@ -128,11 +170,11 @@ function Start-WUTInteractiveMenu {
                 $lastCtx.ReportFiles['Bundle'] = $zip
                 Write-Host "  [PASS] Support bundle created: $zip" -ForegroundColor Green
             }
-            '9' {
+            '11' {
                 $done = $true
             }
             default {
-                Write-Host '  Invalid selection. Enter a number from 1 to 9.' -ForegroundColor Yellow
+                Write-Host '  Invalid selection. Enter a number from 1 to 11.' -ForegroundColor Yellow
             }
         }
     }

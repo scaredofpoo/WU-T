@@ -132,6 +132,7 @@ function Get-WUTErrorCatalog {
 
         # --- Servicing / CBS / DISM / Disk / WinRE / Install ---
         '0x800f0922' = @{ Symbol = 'CBS_E_INSTALLERS_FAILED'; Category = 'Servicing/WinRE'; Severity = 'Critical'; Description = 'CBS installer failed — frequently caused by low WinRE/System Reserved partition space, pending reboot, or .NET/.NET Core failure.' }
+        '0x800f0816' = @{ Symbol = 'CBS_E_DPX_JOB_STATE_SAVED'; Category = 'Servicing/CBS'; Severity = 'High'; Description = 'CBS/DPX failed to stage execution chain or payload expansion was interrupted.' }
         '0x800f081f' = @{ Symbol = 'CBS_E_SOURCE_MISSING'; Category = 'Servicing/CBS'; Severity = 'Critical'; Description = 'CBS could not find required source payload/manifests in WinSxS component store.' }
         '0x800f0831' = @{ Symbol = 'CBS_E_STORE_CORRUPTION'; Category = 'Servicing/CBS'; Severity = 'Critical'; Description = 'Component store corruption detected; a required previous update manifest is missing.' }
         '0x800f0988' = @{ Symbol = 'CBS_E_INVALID_PACKAGE_STATE'; Category = 'Servicing/CBS'; Severity = 'Critical'; Description = 'Component store manifest/package corruption (often requires DISM RestoreHealth).' }

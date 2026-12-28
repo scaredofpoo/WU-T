@@ -45,6 +45,15 @@ function Invoke-WUTDiagServicesAndBITS {
             $stoppedCritical += "$svcName ($($info.Status))"
         }
 
+        # Check non-zero crash exit codes on stopped wuauserv / bits
+        if ($svcName -in @('wuauserv', 'bits') -and $statusLower -eq 'stopped') {
+            $w32 = if ($info.PSObject.Properties['Win32ExitCode'] -and $null -ne $info.Win32ExitCode) { [int64]$info.Win32ExitCode } else { [int64]0 }
+            $svcExit = if ($info.PSObject.Properties['ServiceSpecificExitCode'] -and $null -ne $info.ServiceSpecificExitCode) { [int64]$info.ServiceSpecificExitCode } else { [int64]0 }
+            if ($w32 -ne 0 -or $svcExit -ne 0) {
+                $stoppedCritical += "$svcName exited non-zero (Win32=$w32, SvcExit=$svcExit)"
+            }
+        }
+
         # Check SDDL sanity on wuauserv and bits (looks for missing SYSTEM/SY ace)
         if ($svcName -in @('wuauserv', 'bits') -and -not [string]::IsNullOrEmpty($info.Sddl)) {
             if ($info.Sddl -notmatch 'SY') {

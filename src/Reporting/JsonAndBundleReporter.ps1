@@ -88,13 +88,17 @@ function ConvertTo-WUTReportPayload {
         Redacted            = $Context.Options.Redact
         OSInfo              = $Context.OSInfo
         Options             = [PSCustomObject]@{
-            Deep           = $Context.Options.Deep
-            TestProxy      = $Context.Options.TestProxyDisplay
-            TestDirect     = $Context.Options.TestDirect
-            TestAsSystem   = $Context.Options.TestAsSystem
-            Remediate      = $Context.Options.Remediate
-            WhatIfMode     = $Context.Options.WhatIfMode
-            ConfigPath     = $Context.Options.ConfigPath
+            Deep              = $Context.Options.Deep
+            OfflineSearch     = $Context.Options.OfflineSearch
+            Checks            = $Context.Options.Checks
+            CompareWith       = $Context.Options.CompareWith
+            WuaTimeoutSeconds = $Context.Options.WuaTimeoutSeconds
+            TestProxy         = $Context.Options.TestProxyDisplay
+            TestDirect        = $Context.Options.TestDirect
+            TestAsSystem      = $Context.Options.TestAsSystem
+            Remediate         = $Context.Options.Remediate
+            WhatIfMode        = $Context.Options.WhatIfMode
+            ConfigPath        = $Context.Options.ConfigPath
         }
         SystemState         = $Context.SystemState
         PolicyState         = $Context.PolicyState
@@ -107,6 +111,7 @@ function ConvertTo-WUTReportPayload {
         EndpointResults     = @($Context.EndpointResults.ToArray())
         RemediationOutcomes = @($Context.RemediationOutcomes.ToArray())
         NetworkEscalation   = $Context.NetworkEscalation
+        ComparisonReport    = $Context.ComparisonReport
         Warnings            = @($Context.Warnings.ToArray())
     }
 

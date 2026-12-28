@@ -191,6 +191,35 @@ function Write-WUTHtmlReport {
         '<div class="card empty-ok">No external proxy, firewall, TLS/MITM, or WSUS server escalation is currently required.</div>'
     }
 
+    # Build Server Comparison HTML (Working vs Current)
+    $cmpHtml = New-Object System.Text.StringBuilder
+    if ($null -ne $Context.ComparisonReport) {
+        $cr = $Context.ComparisonReport
+        $null = $cmpHtml.AppendLine("<div class='card'><div class='rc-head'><h3>Working Server Baseline: $(& $esc $cr.WorkingHostname)</h3><span class='meta-tag'>Mode: $(& $escRaw $cr.WorkingMode)</span><span class='meta-tag'>Status: $(& $escRaw $cr.WorkingOverallStatus)</span><span class='meta-tag'>Diffs: $($cr.TotalDifferences) ($($cr.CriticalDifferences) Critical/High)</span></div><p>$(& $esc $cr.Summary)</p></div>")
+        if ($cr.Differences.Count -gt 0) {
+            $null = $cmpHtml.AppendLine('<h3>Configuration &amp; Connectivity Differences</h3><div class="table-wrap" style="margin-bottom:16px"><table><thead><tr><th>Impact</th><th>Category</th><th>Setting / Item</th><th>Working Server</th><th>Current Server</th></tr></thead><tbody>')
+            foreach ($df in $cr.Differences) {
+                $impCls = switch ($df.Impact) { 'Critical' { 'st-critical' } 'High' { 'st-fail' } 'Medium' { 'st-warning' } default { 'st-info' } }
+                $null = $cmpHtml.AppendLine("<tr><td><span class='badge $impCls'>$(& $escRaw $df.Impact)</span></td><td>$(& $escRaw $df.Category)</td><td><strong>$(& $esc $df.Item)</strong>$(if ($df.Note) { "<br><small>$(& $esc $df.Note)</small>" })</td><td>$(& $esc $df.WorkingServer)</td><td>$(& $esc $df.CurrentServer)</td></tr>")
+            }
+            $null = $cmpHtml.AppendLine('</tbody></table></div>')
+        } else {
+            $null = $cmpHtml.AppendLine('<div class="card empty-ok">No configuration or endpoint differences found against the working server.</div>')
+        }
+        if ($cr.CheckDeltas.Count -gt 0) {
+            $null = $cmpHtml.AppendLine('<h3>Check Regressions (Healthy on Working Server, Failing/Warning Here)</h3><div class="table-wrap"><table><thead><tr><th>Check ID</th><th>Category</th><th>Check</th><th>Working</th><th>Current</th><th>Summary</th></tr></thead><tbody>')
+            foreach ($cd in $cr.CheckDeltas) {
+                $wCls = "st-$($cd.WorkingStatus.ToLowerInvariant())"
+                $cCls = "st-$($cd.CurrentStatus.ToLowerInvariant())"
+                $null = $cmpHtml.AppendLine("<tr><td><code>$(& $escRaw $cd.CheckId)</code></td><td>$(& $escRaw $cd.Category)</td><td><strong>$(& $esc $cd.Name)</strong></td><td><span class='badge $wCls'>$(& $escRaw $cd.WorkingStatus)</span></td><td><span class='badge $cCls'>$(& $escRaw $cd.CurrentStatus)</span></td><td>$(& $esc $cd.CurrentSummary)</td></tr>")
+            }
+            $null = $cmpHtml.AppendLine('</tbody></table></div>')
+        }
+    } else {
+        $null = $cmpHtml.AppendLine('<div class="card">No server comparison was performed for this run. To compare this server against a known-good server, run WU-T on the working server first and pass its <code>report.json</code> via <code>-CompareWith .\working-report.json</code>.</div>')
+    }
+    $cmpTabLabel = if ($null -ne $Context.ComparisonReport) { "Server Comparison ($($Context.ComparisonReport.TotalDifferences))" } else { 'Server Comparison' }
+
     $html = @"
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
@@ -275,6 +304,7 @@ th{background:var(--surface2);font-size:12px;text-transform:uppercase;letter-spa
     <button class="tab-btn" data-tab="logs">Logs &amp; Error Decoder</button>
     <button class="tab-btn" data-tab="remediation">Remediation Playbook</button>
     <button class="tab-btn" data-tab="escalation">Network Escalation Brief</button>
+    <button class="tab-btn" data-tab="comparison">$cmpTabLabel</button>
   </div>
   <div id="tab-overview" class="tab-pane active">$($rcHtml.ToString())</div>
   <div id="tab-proxy" class="tab-pane">$($prxSummaryHtml.ToString())$($epTableHtml.ToString())</div>
@@ -298,6 +328,7 @@ th{background:var(--surface2);font-size:12px;text-transform:uppercase;letter-spa
   </div>
   <div id="tab-remediation" class="tab-pane">$($remHtml.ToString())</div>
   <div id="tab-escalation" class="tab-pane">$escHtmlBlock</div>
+  <div id="tab-comparison" class="tab-pane">$($cmpHtml.ToString())</div>
 </div>
 <script>
 (function(){

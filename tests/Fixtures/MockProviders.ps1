@@ -60,14 +60,14 @@ function New-WUTMockScenarioProviders {
         Is2016        = $false
         Registry      = @{}
         Services      = @{
-            'wuauserv'         = [PSCustomObject]@{ Name = 'wuauserv'; DisplayName = 'Windows Update'; Status = 'Running'; StartType = 'Manual'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' }
-            'bits'             = [PSCustomObject]@{ Name = 'bits'; DisplayName = 'BITS'; Status = 'Running'; StartType = 'Automatic'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' }
-            'cryptsvc'         = [PSCustomObject]@{ Name = 'cryptsvc'; DisplayName = 'Cryptographic Services'; Status = 'Running'; StartType = 'Automatic'; StartName = 'NT Authority\NetworkService'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)' }
-            'trustedinstaller' = [PSCustomObject]@{ Name = 'trustedinstaller'; DisplayName = 'Windows Modules Installer'; Status = 'Stopped'; StartType = 'Manual'; StartName = 'LocalSystem'; PathName = 'C:\Windows\servicing\TrustedInstaller.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)' }
-            'msiserver'        = [PSCustomObject]@{ Name = 'msiserver'; DisplayName = 'Windows Installer'; Status = 'Stopped'; StartType = 'Manual'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\msiexec.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)' }
-            'w32time'          = [PSCustomObject]@{ Name = 'w32time'; DisplayName = 'Windows Time'; Status = 'Running'; StartType = 'Automatic'; StartName = 'NT Authority\LocalService'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)' }
-            'usosvc'           = [PSCustomObject]@{ Name = 'usosvc'; DisplayName = 'Update Orchestrator'; Status = 'Running'; StartType = 'Automatic'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)' }
-            'dosvc'            = [PSCustomObject]@{ Name = 'dosvc'; DisplayName = 'Delivery Optimization'; Status = 'Running'; StartType = 'Manual'; StartName = 'NT Authority\NetworkService'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)' }
+            'wuauserv'         = [PSCustomObject]@{ Name = 'wuauserv'; DisplayName = 'Windows Update'; Status = 'Running'; StartType = 'Manual'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'bits'             = [PSCustomObject]@{ Name = 'bits'; DisplayName = 'BITS'; Status = 'Running'; StartType = 'Automatic'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'cryptsvc'         = [PSCustomObject]@{ Name = 'cryptsvc'; DisplayName = 'Cryptographic Services'; Status = 'Running'; StartType = 'Automatic'; StartName = 'NT Authority\NetworkService'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'trustedinstaller' = [PSCustomObject]@{ Name = 'trustedinstaller'; DisplayName = 'Windows Modules Installer'; Status = 'Stopped'; StartType = 'Manual'; StartName = 'LocalSystem'; PathName = 'C:\Windows\servicing\TrustedInstaller.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'msiserver'        = [PSCustomObject]@{ Name = 'msiserver'; DisplayName = 'Windows Installer'; Status = 'Stopped'; StartType = 'Manual'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\msiexec.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'w32time'          = [PSCustomObject]@{ Name = 'w32time'; DisplayName = 'Windows Time'; Status = 'Running'; StartType = 'Automatic'; StartName = 'NT Authority\LocalService'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'usosvc'           = [PSCustomObject]@{ Name = 'usosvc'; DisplayName = 'Update Orchestrator'; Status = 'Running'; StartType = 'Automatic'; StartName = 'LocalSystem'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
+            'dosvc'            = [PSCustomObject]@{ Name = 'dosvc'; DisplayName = 'Delivery Optimization'; Status = 'Running'; StartType = 'Manual'; StartName = 'NT Authority\NetworkService'; PathName = 'C:\Windows\system32\svchost.exe'; Sddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)'; Win32ExitCode = 0; ServiceSpecificExitCode = 0 }
         }
         WinHttp       = [PSCustomObject]@{ NetshOutput = 'Direct access (no proxy server).'; NetshExit = 0; Parsed = $true; AccessType = 'DIRECT'; ProxyServer = ''; BypassList = ''; AutoConfig = ''; AutoDetect = $false }
         DiskFreeGB    = 80.5
@@ -82,15 +82,30 @@ function New-WUTMockScenarioProviders {
         BitsJobs      = @()
         Events        = @{}
         Files         = @{
+            'C:\Windows\SoftwareDistribution'                         = $true
             'C:\Windows\SoftwareDistribution\DataStore\DataStore.edb' = $true
+            'C:\Windows\System32\catroot2'                            = $true
             'C:\ProgramData\Microsoft\Network\Downloader\qmgr.db'     = $true
         }
         FileTails     = @{}
+        ActiveServicingProcesses = @()
+        DatastoreInfo = [PSCustomObject]@{
+            DataStorePath  = 'C:\Windows\SoftwareDistribution\DataStore'
+            Exists         = $true
+            IsReparsePoint = $false
+            EdbExists      = $true
+            EdbSizeMB      = 128.4
+            EdbLastWrite   = (Get-Date).AddHours(-2).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            EseLogCount    = 3
+            LatestEseLog   = 'edb.log'
+        }
         Mutations     = New-Object System.Collections.Generic.List[string]
         ProbeOverride = $null
         SystemProbeOverride = $null
         DnsOverride   = $null
+        WuaHistoryOverride = $null
         WuaSearchOverride = $null
+        WuaOfflineOverride = $null
     }
 
     switch ($Scenario) {
@@ -273,6 +288,9 @@ function New-WUTMockScenarioProviders {
             if ($FilePath -like '*dism*') {
                 return [PSCustomObject]@{ ExitCode = $state.DismExit; StdOut = $state.DismOut; StdErr = ''; TimedOut = $false }
             }
+            if ($FilePath -like '*netsh*' -and $Arguments -match 'winhttp dump') {
+                return [PSCustomObject]@{ ExitCode = 0; StdOut = "# WinHTTP dump`r`npushd winhttp`r`nset proxy proxy-server=`"$($state.WinHttp.ProxyServer)`" bypass-list=`"$($state.WinHttp.BypassList)`"`r`npopd"; StdErr = ''; TimedOut = $false }
+            }
             if ($FilePath -like '*netsh*' -and $Arguments -match 'set proxy') {
                 if ($Arguments -match 'bypass-list="([^"]+)"') {
                     $state.WinHttp.BypassList = $Matches[1]
@@ -286,6 +304,8 @@ function New-WUTMockScenarioProviders {
         }
         GetWinHttpProxy   = { return $state.WinHttp }
         GetBitsJobs       = { return $state.BitsJobs }
+        GetActiveServicingProcesses = { return @($state.ActiveServicingProcesses) }
+        GetDatastoreInfo  = { return $state.DatastoreInfo }
         GetEventLogEntries = {
             param([string]$LogName, [datetime]$StartTime, [int]$MaxEvents = 50, [int[]]$Ids = @())
             if ($state.Events.ContainsKey($LogName)) { return $state.Events[$LogName] }
@@ -321,11 +341,20 @@ function New-WUTMockScenarioProviders {
                 -CertValid $(if ($Url -like 'https://*') { $true } else { $null }) `
                 -LatencyMs 22 -Status 'Pass')
         }
-        GetWuaHistory     = { return [PSCustomObject]@{ Available = $true; LastSearchSuccessDate = (Get-Date).AddHours(-6).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); LastInstallSuccessDate = (Get-Date).AddDays(-10).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); History = @() } }
+        GetWuaHistory     = {
+            param([int]$TimeoutSeconds = 90)
+            if ($state.WuaHistoryOverride) { return (& $state.WuaHistoryOverride $TimeoutSeconds) }
+            return [PSCustomObject]@{ Available = $true; TimedOut = $false; LastStage = 'Done'; LastSearchSuccessDate = (Get-Date).AddHours(-6).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); LastInstallSuccessDate = (Get-Date).AddDays(-10).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); History = @() }
+        }
         InvokeWuaSearch   = {
             param([int]$TimeoutSeconds = 90)
-            if ($state.WuaSearchOverride) { return (& $state.WuaSearchOverride) }
-            return [PSCustomObject]@{ Success = $true; UpdateCount = 2; ResultCode = 2; Error = '' }
+            if ($state.WuaSearchOverride) { return (& $state.WuaSearchOverride $TimeoutSeconds) }
+            return [PSCustomObject]@{ Success = $true; TimedOut = $false; LastStage = 'Done'; UpdateCount = 2; ResultCode = 2; Error = '' }
+        }
+        InvokeWuaOfflineSearch = {
+            param([int]$TimeoutSeconds = 90)
+            if ($state.WuaOfflineOverride) { return (& $state.WuaOfflineOverride $TimeoutSeconds) }
+            return [PSCustomObject]@{ Success = $true; TimedOut = $false; LastStage = 'Done'; UpdateCount = 1; ResultCode = 2; Entries = @([PSCustomObject]@{ Title = '2026-12 Cumulative Update'; IsDownloaded = $true; RebootRequired = $false }); Error = '' }
         }
         InvokeSystemProbe = {
             param([array]$Endpoints, [string]$ProxyServer, [string]$BypassList, [int]$TimeoutSeconds = 60)

@@ -7,7 +7,15 @@
     Read-only by default. Produces console triage summary, self-contained offline HTML report, structured JSON,
     and an optional Network Team Escalation Brief.
 .PARAMETER Deep
-    Runs deeper diagnostics: live WUA search probe, DISM /ScanHealth, and Get-WindowsUpdateLog ETL merge (2016+).
+    Runs deeper diagnostics: live WUA search probe, offline cached metadata search, DISM /ScanHealth, and Get-WindowsUpdateLog ETL merge (2016+).
+.PARAMETER OfflineSearch
+    Runs a fast offline WUA metadata search against the local DataStore.edb cache ($searcher.Online = $false) in an isolated worker process.
+.PARAMETER Checks
+    Optional list of diagnostic categories to run (default: All). Supported values: All, System, Policy, Proxy, Network, Services, Storage, Logs.
+.PARAMETER CompareWith
+    Path to a working server's WU-T report.json file to generate a side-by-side differential comparison (Console, HTML Server Comparison tab, JSON).
+.PARAMETER WuaTimeoutSeconds
+    Hard timeout in seconds for the out-of-process WUA COM worker (default: 90). Prevents wedged WUA COM calls from hanging the script.
 .PARAMETER TestProxy
     Runs a side-by-side A/B endpoint matrix comparison through the specified alternate proxy URL.
 .PARAMETER TestDirect
@@ -47,6 +55,10 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$Deep,
+    [switch]$OfflineSearch,
+    [string[]]$Checks = @('All'),
+    [string]$CompareWith = '',
+    [int]$WuaTimeoutSeconds = 90,
     [string]$TestProxy = '',
     [switch]$TestDirect,
     [switch]$TestAsSystem,
@@ -85,6 +97,7 @@ $wutModules = @(
     'Diagnostics/06-StorageAndServicing.ps1',
     'Diagnostics/07-LogsAndHistory.ps1',
     'Analysis/Correlator.ps1',
+    'Analysis/Comparator.ps1',
     'Remediation/Remediator.ps1',
     'Reporting/ConsoleReporter.ps1',
     'Reporting/JsonAndBundleReporter.ps1',
@@ -104,6 +117,10 @@ foreach ($rel in $wutModules) {
 try {
     $wutOpts = @{
         Deep               = [bool]$Deep
+        OfflineSearch      = [bool]$OfflineSearch
+        Checks             = $Checks
+        CompareWith        = $CompareWith
+        WuaTimeoutSeconds  = $WuaTimeoutSeconds
         TestProxy          = $TestProxy
         TestDirect         = [bool]$TestDirect
         TestAsSystem       = [bool]$TestAsSystem
