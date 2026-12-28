@@ -1,0 +1,20 @@
+{
+  "expectedWinHttpProxy": "http://proxy.company.internal:8080",
+  "expectedWinHttpBypass": [
+    "<local>",
+    "*.company.internal",
+    "wsus01.company.internal"
+  ],
+  "expectedUpdateMode": "WSUS",
+  "expectedWsusServer": "http://wsus01.company.internal:8530",
+  "expectedCorporateCA": "Company Root CA",
+  "expectedCorporateCAThumbprint": "",
+  "extraEndpoints": [
+    {
+      "name": "Internal Repo",
+      "url": "https://packages.company.internal/health",
+      "checkRange": false
+    }
+  ],
+  "maxDaysSinceLastUpdate": 45
+}

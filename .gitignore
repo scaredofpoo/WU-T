@@ -1,0 +1,15 @@
+# Generated report and backup artifacts
+WU-T_Reports/
+WU-T_Backups/
+WU-T_Bundle_*.zip
+
+# Local / OS temporary files
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# Local editor settings
+.vscode/
+.idea/
