@@ -353,7 +353,7 @@ function Get-WUTRemediationCatalog {
 
         (New-WUTRemediationAction -Id 'REM-WUA-RESET-SDDL' -Title 'Reset Default Security Descriptor (SDDL) on wuauserv & bits' -RiskTier 'High' -Category 'Permissions' `
             -Description 'Restores Microsoft default service SDDL ACLs for wuauserv and bits when SYSTEM/Admins are locked out.' `
-            -ManualCommand 'sc.exe sdset wuauserv D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)' `
+            -ManualCommand 'sc.exe sdset wuauserv D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU); sc.exe sdset bits D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)' `
             -BackupDescription 'Saves existing sc sdshow output to sddl-backup.txt.' `
             -RequiresReboot $false `
             -Execute {
@@ -362,9 +362,10 @@ function Get-WUTRemediationCatalog {
                 $wInfo = & $p.GetServiceInfo 'wuauserv'
                 $bInfo = & $p.GetServiceInfo 'bits'
                 "wuauserv=$($wInfo.Sddl)`r`nbits=$($bInfo.Sddl)" | Set-Content -LiteralPath (Join-Path $backupDir 'sddl-backup.txt') -Encoding UTF8
-                $defaultSddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)'
-                $r1 = & $p.InvokeProcess -FilePath 'sc.exe' -Arguments "sdset wuauserv $defaultSddl" -TimeoutSeconds 15
-                $r2 = & $p.InvokeProcess -FilePath 'sc.exe' -Arguments "sdset bits $defaultSddl" -TimeoutSeconds 15
+                $wuaSddl = 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)(A;;CCLCSWRPWPDTLOCRRC;;;PU)'
+                $bitsSddl = 'D:(A;CI;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)'
+                $r1 = & $p.InvokeProcess -FilePath 'sc.exe' -Arguments "sdset wuauserv $wuaSddl" -TimeoutSeconds 15
+                $r2 = & $p.InvokeProcess -FilePath 'sc.exe' -Arguments "sdset bits $bitsSddl" -TimeoutSeconds 15
                 if ($r1.ExitCode -ne 0 -or $r2.ExitCode -ne 0) { throw "sc sdset failed (wuauserv=$($r1.ExitCode), bits=$($r2.ExitCode))." }
                 return 'Restored default SDDL on wuauserv and bits.'
             } `
@@ -468,6 +469,7 @@ function Invoke-WUTRemediation {
             Write-Host "  Backup : $($action.BackupDescription)"
             if ($action.RequiresReboot) { Write-Host '  Note   : Reboot recommended after apply (WU-T NEVER auto-reboots).' -ForegroundColor Yellow }
             $resp = Read-Host '  Proceed? [Y]es / [N]o / [W]hatIf / [S]kip all'
+            if ($null -eq $resp) { $resp = '' }
             switch -Regex ($resp) {
                 '^(?i)y' { $runNow = $true }
                 '^(?i)w' {
@@ -528,9 +530,9 @@ function Invoke-WUTRemediation {
         }
     }
 
-    # Write remediation audit files when backup directory exists
+    # Write remediation audit files when backup directory exists (always serialize JSON as an array)
     if (-not $WhatIfMode -and (Test-Path -LiteralPath $backupDir)) {
-        ($Context.RemediationOutcomes | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath (Join-Path $backupDir 'remediation-audit.json') -Encoding UTF8
+        (ConvertTo-Json -InputObject @($Context.RemediationOutcomes.ToArray()) -Depth 5) | Set-Content -LiteralPath (Join-Path $backupDir 'remediation-audit.json') -Encoding UTF8
         $auditLines | Set-Content -LiteralPath (Join-Path $backupDir 'remediation-audit.log') -Encoding UTF8
     }
 

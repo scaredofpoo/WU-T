@@ -91,7 +91,6 @@ function Get-WUTErrorCatalog {
         '0x80244003' = @{ Symbol = 'WU_E_PT_SOAPCLIENT_GENERATE'; Category = 'WSUS/SOAP'; Severity = 'Medium'; Description = 'Failed to generate SOAP request payload.' }
         '0x80244006' = @{ Symbol = 'WU_E_PT_SOAPCLIENT_RECV'; Category = 'Proxy/Network'; Severity = 'High'; Description = 'Failed receiving SOAP response (dropped by proxy/firewall).' }
         '0x8024400f' = @{ Symbol = 'WU_E_PT_WMI_ERROR'; Category = 'System/WMI'; Severity = 'High'; Description = 'WMI error during update client protocol execution.' }
-        '0x8024402f_alt' = @{ Symbol = 'WU_E_PT_ECP_NOTE'; Category = 'Proxy/TLS'; Severity = 'High'; Description = 'External cab error.' }
 
         # --- Policy / WSUS / Update Agent ---
         '0x8024002e' = @{ Symbol = 'WU_E_WU_DISABLED'; Category = 'Policy'; Severity = 'Critical'; Description = 'Access to Windows Update is disabled by Group Policy (DisableWindowsUpdateAccess).' }
@@ -170,9 +169,6 @@ function Get-WUTErrorCatalog {
         '0x80242014' = @{ Symbol = 'WU_E_UH_POSTREBOOTSTILLPENDING'; Category = 'Reboot'; Severity = 'High'; Description = 'Post-reboot operation for a previous update is still pending.' }
         '0x80242016' = @{ Symbol = 'WU_E_UH_POSTREBOOTUNEXPECTEDSTATE'; Category = 'Servicing/Reboot'; Severity = 'High'; Description = 'Unexpected servicing state after reboot.' }
     }
-
-    # Remove placeholder entry if present
-    $null = $entries.Remove('0x8024402f_alt')
 
     $script:WUTErrorCatalogCache = $entries
     return $entries

@@ -81,6 +81,16 @@ try {
     $hdrStream.Dispose()
 }
 
-# Verify ToolVersion bumped to 1.1.0
+# Verify ToolVersion bumped to 1.1.1
 $ctxVer = New-WUTContext -Options @{ ConsoleOnly = $true } -Providers (New-WUTMockScenarioProviders -Scenario 'HealthyMU2022')
-Assert-Equal $ctxVer.ToolVersion '1.1.0' 'ToolVersion is 1.1.0'
+Assert-Equal $ctxVer.ToolVersion '1.1.1' 'ToolVersion is 1.1.1'
+
+# Verify -Redact preserves Windows/registry paths & NT AUTHORITY\SYSTEM while masking DOMAIN\user
+$ctxRed = New-WUTContext -Options @{ ConsoleOnly = $true; Redact = $true } -Providers (New-WUTMockScenarioProviders -Scenario 'HealthyMU2022')
+$redSample = Invoke-WUTRedactText -Context $ctxRed -Text 'Path C:\Windows\System32\catroot2 | Store LocalMachine\Root | Flag CBS\RebootPending | Builtin NT AUTHORITY\SYSTEM | User FABRIKAM\jdoe'
+Assert-Contains $redSample 'C:\Windows\System32\catroot2' '-Redact preserves Windows file paths'
+Assert-Contains $redSample 'LocalMachine\Root' '-Redact preserves LocalMachine\Root store path'
+Assert-Contains $redSample 'CBS\RebootPending' '-Redact preserves CBS\RebootPending flag'
+Assert-Contains $redSample 'NT AUTHORITY\SYSTEM' '-Redact preserves NT AUTHORITY\SYSTEM'
+Assert-NotContains $redSample 'FABRIKAM\jdoe' '-Redact masks real DOMAIN\user credentials'
+Assert-Contains $redSample '<DOMAIN>\<user>' '-Redact replaces DOMAIN\user with placeholder'

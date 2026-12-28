@@ -42,6 +42,8 @@ try {
     Assert-Equal $tlsOut.ActionTaken 'Applied' 'REM-TLS12-ENABLE applied with -Force'
     Assert-True $tlsOut.RebootRecommended 'REM-TLS12-ENABLE flags RebootRecommended=true'
     Assert-True $tlsOut.Verified 'REM-TLS12-ENABLE verified TLS 1.2 key'
+    $singleAuditRaw = (Get-Content -LiteralPath (Join-Path $tlsOut.BackupPath 'remediation-audit.json') -Raw -Encoding UTF8).TrimStart()
+    Assert-True ($singleAuditRaw.StartsWith('[')) 'remediation-audit.json is always a JSON array even for a single outcome'
     $rebootCalls = @($p2012._State.Mutations | Where-Object { $_ -match '(?i)shutdown|restart-computer|reboot' })
     Assert-Equal $rebootCalls.Count 0 'Remediation NEVER initiates a reboot'
 } finally {

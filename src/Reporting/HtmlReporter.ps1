@@ -28,10 +28,19 @@ function Write-WUTHtmlReport {
     }
 
     $totalChecks = $Context.Checks.Count
-    $passCount = @($Context.Checks | Where-Object { $_.Status -eq 'Pass' }).Count
-    $warnCount = @($Context.Checks | Where-Object { $_.Status -eq 'Warning' }).Count
-    $failCount = @($Context.Checks | Where-Object { $_.Status -in @('Fail', 'Critical') }).Count
-    $skipCount = @($Context.Checks | Where-Object { $_.Status -eq 'Skipped' }).Count
+    $passCount = 0
+    $warnCount = 0
+    $failCount = 0
+    $skipCount = 0
+    foreach ($chk in $Context.Checks) {
+        switch ($chk.Status) {
+            'Pass'     { $passCount++ }
+            'Warning'  { $warnCount++ }
+            'Fail'     { $failCount++ }
+            'Critical' { $failCount++ }
+            'Skipped'  { $skipCount++ }
+        }
+    }
 
     $statusBadgeClass = switch ($Context.OverallStatus) {
         'Healthy'  { 'status-healthy' }
@@ -84,10 +93,21 @@ function Write-WUTHtmlReport {
     }
 
     $epTableHtml = New-Object System.Text.StringBuilder
-    $curEps = @($Context.EndpointResults | Where-Object { $_.Profile -eq 'Current' })
-    $hasTP = (@($Context.EndpointResults | Where-Object { $_.Profile -eq 'TestProxy' }).Count -gt 0)
-    $hasTD = (@($Context.EndpointResults | Where-Object { $_.Profile -eq 'TestDirect' }).Count -gt 0)
-    $hasSys = (@($Context.EndpointResults | Where-Object { $_.Profile -eq 'System' }).Count -gt 0)
+    $curEps = New-Object System.Collections.Generic.List[object]
+    $tpMap = @{}
+    $tdMap = @{}
+    $sysMap = @{}
+    foreach ($er in $Context.EndpointResults) {
+        switch ($er.Profile) {
+            'Current'    { $curEps.Add($er) }
+            'TestProxy'  { if (-not $tpMap.ContainsKey($er.Endpoint)) { $tpMap[$er.Endpoint] = $er } }
+            'TestDirect' { if (-not $tdMap.ContainsKey($er.Endpoint)) { $tdMap[$er.Endpoint] = $er } }
+            'System'     { if (-not $sysMap.ContainsKey($er.Endpoint)) { $sysMap[$er.Endpoint] = $er } }
+        }
+    }
+    $hasTP = ($tpMap.Count -gt 0)
+    $hasTD = ($tdMap.Count -gt 0)
+    $hasSys = ($sysMap.Count -gt 0)
 
     $null = $epTableHtml.AppendLine('<div class="table-wrap"><table><thead><tr><th>Endpoint</th><th>Proxy Used</th><th>Current</th><th>HTTP</th><th>Range</th><th>TLS / Cert Issuer</th><th>Latency</th>')
     if ($hasTP) { $null = $epTableHtml.AppendLine('<th>TestProxy (A/B)</th>') }
@@ -104,15 +124,15 @@ function Write-WUTHtmlReport {
         } else { '-' }
         $null = $epTableHtml.AppendLine("<tr><td><strong>$(& $esc $ep.Endpoint)</strong><br><small>$(& $esc $ep.Url)</small></td><td>$(& $esc $ep.ProxyUsed)</td><td><span class='badge $stCls'>$(& $escRaw $ep.Status)</span></td><td>$($ep.HttpStatus)</td><td>$rng</td><td>$tls</td><td>$($ep.LatencyMs) ms</td>")
         if ($hasTP) {
-            $alt = $Context.EndpointResults | Where-Object { $_.Profile -eq 'TestProxy' -and $_.Endpoint -eq $ep.Endpoint } | Select-Object -First 1
+            $alt = $tpMap[$ep.Endpoint]
             $null = $epTableHtml.AppendLine("<td>$(if ($alt) { "<span class='badge st-$($alt.Status.ToLowerInvariant())'>$($alt.Status) ($($alt.HttpStatus))</span>" } else { '-' })</td>")
         }
         if ($hasTD) {
-            $alt = $Context.EndpointResults | Where-Object { $_.Profile -eq 'TestDirect' -and $_.Endpoint -eq $ep.Endpoint } | Select-Object -First 1
+            $alt = $tdMap[$ep.Endpoint]
             $null = $epTableHtml.AppendLine("<td>$(if ($alt) { "<span class='badge st-$($alt.Status.ToLowerInvariant())'>$($alt.Status) ($($alt.HttpStatus))</span>" } else { '-' })</td>")
         }
         if ($hasSys) {
-            $alt = $Context.EndpointResults | Where-Object { $_.Profile -eq 'System' -and $_.Endpoint -eq $ep.Endpoint } | Select-Object -First 1
+            $alt = $sysMap[$ep.Endpoint]
             $null = $epTableHtml.AppendLine("<td>$(if ($alt) { "<span class='badge st-$($alt.Status.ToLowerInvariant())'>$($alt.Status) ($($alt.HttpStatus))</span>" } else { '-' })</td>")
         }
         $null = $epTableHtml.AppendLine('</tr>')
@@ -159,7 +179,7 @@ function Write-WUTHtmlReport {
     foreach ($a in $catalog) {
         $rCls = "risk-$($a.RiskTier.ToLowerInvariant())"
         $cmdEsc = & $esc $a.ManualCommand
-        $null = $remHtml.AppendLine("<div class='card rem-card'><div class='rc-head'><span class='badge $rCls'>$(& $escRaw $a.RiskTier) Risk</span><h3>$(& $escRaw $a.Id): $(& $esc $a.Title)</h3>$(if ($a.RequiresReboot) { "<span class='meta-tag'>Reboot Recommended</span>" })</div><p>$(& $esc $a.Description)</p><div class='cmd-box'><code>$cmdEsc</code><button class='copy-btn' data-copy='$cmdEsc'>Copy</button></div></div>")
+        $null = $remHtml.AppendLine("<div class='card rem-card'><div class='rc-head'><span class='badge $rCls'>$(& $escRaw $a.RiskTier) Risk</span><h3>$(& $escRaw $a.Id): $(& $esc $a.Title)</h3>$(if ($a.RequiresReboot) { "<span class='meta-tag'>Reboot Recommended</span>" })</div><p>$(& $esc $a.Description)</p><div class='cmd-box'><code>$cmdEsc</code><button class='copy-btn copy-prev'>Copy</button></div></div>")
     }
 
     # Build Network Team Escalation Brief HTML
@@ -334,10 +354,10 @@ th{background:var(--surface2);font-size:12px;text-transform:uppercase;letter-spa
       fallbackCopy();
     }
   }
-  var cbtns=document.querySelectorAll('.copy-btn[data-copy]');
+  var cbtns=document.querySelectorAll('.copy-btn.copy-prev');
   for(var c=0;c<cbtns.length;c++){
     cbtns[c].setAttribute('data-orig',cbtns[c].textContent);
-    cbtns[c].addEventListener('click',function(){copyText(this.getAttribute('data-copy'),this);});
+    cbtns[c].addEventListener('click',function(){var el=this.previousElementSibling;if(el){copyText(el.textContent,this);}});
   }
   var eBtn=document.getElementById('copyEscBtn');
   if(eBtn){

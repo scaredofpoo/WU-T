@@ -63,7 +63,7 @@ $bundleTmpOut = Join-Path ([System.IO.Path]::GetTempPath()) ('wut-bundle-run-' +
 try {
     $resCtx = & $bundlePath -ConsoleOnly -Quiet -SkipExit -OutputPath $bundleTmpOut
     Assert-True ($null -ne $resCtx) 'Bundled script executed end-to-end with -Quiet and returned context'
-    Assert-Equal $resCtx.ToolVersion '1.1.0' 'Bundled script reports version 1.1.0'
+    Assert-Equal $resCtx.ToolVersion '1.1.1' 'Bundled script reports version 1.1.1'
     Assert-True ($resCtx.Checks.Count -ge 10) "Bundled script produced diagnostic checks ($($resCtx.Checks.Count))"
     $seqCtx = & $bundlePath -ConsoleOnly -Quiet -NoParallel -SkipExit -OutputPath $bundleTmpOut
     Assert-True ($seqCtx.Options.NoParallel) 'Bundled script honors -NoParallel switch'

@@ -72,10 +72,10 @@ function Invoke-WUTDiagLogsAndHistory {
 
     # 4. ReportingEvents.log
     $repLines = @(& $p.GetFileContentTail -Path 'C:\Windows\SoftwareDistribution\ReportingEvents.log' -TailLines 200)
-    $repFailures = @()
+    $repFailuresList = New-Object System.Collections.Generic.List[string]
     foreach ($line in $repLines) {
         if ($line -match '(?i)\bFailure\b') {
-            $repFailures += $line
+            $repFailuresList.Add($line)
             $codes = Extract-WUTErrorCodesFromText -Text $line
             foreach ($c in $codes) { & $recordCode $c }
             $parts = $line -split "`t"
@@ -90,28 +90,40 @@ function Invoke-WUTDiagLogsAndHistory {
             })
         }
     }
+    $repFailures = @($repFailuresList.ToArray())
 
-    # 5. CBS.log tail analysis
+    # 5. CBS.log tail analysis (collect unique CBS codes in a single pass)
     $cbsLines = @(& $p.GetFileContentTail -Path 'C:\Windows\Logs\CBS\CBS.log' -TailLines 300)
-    $cbsErrors = @()
+    $cbsErrorsList = New-Object System.Collections.Generic.List[string]
+    $cbsCodesList = New-Object System.Collections.Generic.List[string]
+    $cbsCodesSeen = @{}
     foreach ($line in $cbsLines) {
         if ($line -match '(?i),\s*Error\s|CBS_E_|0x800f[0-9a-f]{4}|0x800737[0-9a-f]{2}|STATUS_') {
-            $cbsErrors += $line.Trim()
+            $cbsErrorsList.Add($line.Trim())
             $codes = Extract-WUTErrorCodesFromText -Text $line
-            foreach ($c in $codes) { & $recordCode $c }
+            foreach ($c in $codes) {
+                & $recordCode $c
+                if (-not $cbsCodesSeen.ContainsKey($c)) {
+                    $cbsCodesSeen[$c] = $true
+                    $cbsCodesList.Add($c)
+                }
+            }
         }
     }
+    $cbsErrors = @($cbsErrorsList.ToArray())
+    $cbsCodes = @($cbsCodesList.ToArray())
 
     # 6. Legacy WindowsUpdate.log (Server 2012 R2 or if present)
     $legacyWuLines = @(& $p.GetFileContentTail -Path 'C:\Windows\WindowsUpdate.log' -TailLines 200)
-    $legacyWuErrors = @()
+    $legacyWuErrorsList = New-Object System.Collections.Generic.List[string]
     foreach ($line in $legacyWuLines) {
         if ($line -match '(?i)WARNING:|FATAL:|ERROR:|0x8[0-9a-f]{7}') {
-            $legacyWuErrors += $line.Trim()
+            $legacyWuErrorsList.Add($line.Trim())
             $codes = Extract-WUTErrorCodesFromText -Text $line
             foreach ($c in $codes) { & $recordCode $c }
         }
     }
+    $legacyWuErrors = @($legacyWuErrorsList.ToArray())
 
     # 7. WUA COM History (read-only)
     $wuaHist = & $p.GetWuaHistory
@@ -156,10 +168,10 @@ function Invoke-WUTDiagLogsAndHistory {
     }
 
     # Decode all distinct error codes via ErrorCatalog
-    $decodedErrors = @()
+    $decodedErrorsList = New-Object System.Collections.Generic.List[object]
     foreach ($code in ($codeCounts.Keys | Sort-Object { $codeCounts[$_] } -Descending)) {
         $resolved = Resolve-WUTErrorCode -Code $code
-        $decodedErrors += [PSCustomObject]@{
+        $decodedErrorsList.Add([PSCustomObject]@{
             Code        = $resolved.Code
             Count       = [int]$codeCounts[$code]
             Known       = $resolved.Known
@@ -167,8 +179,9 @@ function Invoke-WUTDiagLogsAndHistory {
             Category    = $resolved.Category
             Severity    = $resolved.Severity
             Description = $resolved.Description
-        }
+        })
     }
+    $decodedErrors = @($decodedErrorsList.ToArray())
 
     # Summarize Event Log / ReportingEvents / CBS checks
     if ($wuFailEvents.Count -gt 0 -or $repFailures.Count -gt 0) {
@@ -191,9 +204,6 @@ function Invoke-WUTDiagLogsAndHistory {
     }
 
     if ($cbsErrors.Count -gt 0) {
-        $cbsCodes = @()
-        foreach ($cl in $cbsErrors) { $cbsCodes += (Extract-WUTErrorCodesFromText -Text $cl) }
-        $cbsCodes = @($cbsCodes | Select-Object -Unique)
         Add-WUTCheckResult -Context $Context -Result (New-WUTCheckResult -CheckId 'LOG-003' -Category 'Logs/History' `
             -Name 'CBS.log Servicing Errors' -Status 'Fail' `
             -Summary "Found $($cbsErrors.Count) error line(s) in CBS.log tail." `

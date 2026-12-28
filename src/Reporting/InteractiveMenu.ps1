@@ -25,6 +25,7 @@ function Start-WUTInteractiveMenu {
         Write-Host '-------------------------------------------------------------------------' -ForegroundColor DarkGray
 
         $choice = Read-Host 'Select an option [1-9]'
+        if ($null -eq $choice) { $choice = '9' }
         switch ($choice.Trim()) {
             '1' {
                 $opts = @{
@@ -56,6 +57,7 @@ function Start-WUTInteractiveMenu {
             }
             '3' {
                 $pUrl = Read-Host 'Enter alternate proxy URL (e.g. http://proxy2.corp:8080) or leave blank to skip'
+                if ($null -eq $pUrl) { $pUrl = '' }
                 $dAns = Read-Host 'Also test DIRECT (no proxy)? [Y/N]'
                 $opts = @{
                     Deep         = $false

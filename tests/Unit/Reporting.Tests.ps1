@@ -50,6 +50,8 @@ try {
     Assert-NotContains $escMd 'SRV-PROXY407' 'Escalation brief respects -Redact'
 
     Assert-Contains $html "execCommand('copy')" 'HTML report includes offline file:// clipboard copy fallback'
+    Assert-Contains $html 'copy-prev' 'HTML report uses copy-prev sibling text handler'
+    Assert-NotContains $html 'data-copy=' 'HTML report does not duplicate command strings into data-copy attributes'
 } finally {
     Remove-Item -LiteralPath $tmpRep -Recurse -Force -ErrorAction SilentlyContinue
 }

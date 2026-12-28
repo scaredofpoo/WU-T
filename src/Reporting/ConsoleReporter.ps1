@@ -87,12 +87,23 @@ function Write-WUTConsoleReport {
         Write-Host ("  {0} {1,-20} Pass={2} Warn={3} Fail={4} Crit={5} Skip={6}" -f $badge, $g.Name, $pass, $warn, $fail, $crit, $skip) -ForegroundColor $bColor
     }
 
-    # Endpoint Probe Matrix (with A/B columns if present)
-    $curEps = @($Context.EndpointResults | Where-Object { $_.Profile -eq 'Current' })
+    # Endpoint Probe Matrix (with O(1) lookup for A/B & SYSTEM columns)
+    $curEps = @()
+    $tpMap = @{}
+    $tdMap = @{}
+    $sysMap = @{}
+    foreach ($er in $Context.EndpointResults) {
+        switch ($er.Profile) {
+            'Current'    { $curEps += $er }
+            'TestProxy'  { if (-not $tpMap.ContainsKey($er.Endpoint)) { $tpMap[$er.Endpoint] = $er } }
+            'TestDirect' { if (-not $tdMap.ContainsKey($er.Endpoint)) { $tdMap[$er.Endpoint] = $er } }
+            'System'     { if (-not $sysMap.ContainsKey($er.Endpoint)) { $sysMap[$er.Endpoint] = $er } }
+        }
+    }
     if ($curEps.Count -gt 0) {
-        $hasTestProxy = (@($Context.EndpointResults | Where-Object { $_.Profile -eq 'TestProxy' }).Count -gt 0)
-        $hasTestDirect = (@($Context.EndpointResults | Where-Object { $_.Profile -eq 'TestDirect' }).Count -gt 0)
-        $hasSystem = (@($Context.EndpointResults | Where-Object { $_.Profile -eq 'System' }).Count -gt 0)
+        $hasTestProxy = ($tpMap.Count -gt 0)
+        $hasTestDirect = ($tdMap.Count -gt 0)
+        $hasSystem = ($sysMap.Count -gt 0)
         Write-Host ''
         Write-Host 'ENDPOINT & TLS MATRIX:' -ForegroundColor White
         $hdr = "  {0,-26} {1,-10} {2,-6} {3,-10}" -f 'Endpoint', 'Current', 'HTTP', 'Range/TLS'
@@ -104,15 +115,15 @@ function Write-WUTConsoleReport {
             $rt = if ($null -ne $ep.RangeSupported) { if ($ep.RangeSupported) { '206-OK' } else { 'NO-206' } } elseif ($ep.SslInspectionDetected) { 'MITM' } elseif ($ep.TlsProtocol) { $ep.TlsProtocol } else { '-' }
             $line = "  {0,-26} {1,-10} {2,-6} {3,-10}" -f $ep.Endpoint.Substring(0, [Math]::Min(25, $ep.Endpoint.Length)), $ep.Status, $ep.HttpStatus, $rt
             if ($hasTestProxy) {
-                $alt = $Context.EndpointResults | Where-Object { $_.Profile -eq 'TestProxy' -and $_.Endpoint -eq $ep.Endpoint } | Select-Object -First 1
+                $alt = $tpMap[$ep.Endpoint]
                 $line += " {0,-10}" -f $(if ($alt) { "$($alt.Status)/$($alt.HttpStatus)" } else { '-' })
             }
             if ($hasTestDirect) {
-                $alt = $Context.EndpointResults | Where-Object { $_.Profile -eq 'TestDirect' -and $_.Endpoint -eq $ep.Endpoint } | Select-Object -First 1
+                $alt = $tdMap[$ep.Endpoint]
                 $line += " {0,-10}" -f $(if ($alt) { "$($alt.Status)/$($alt.HttpStatus)" } else { '-' })
             }
             if ($hasSystem) {
-                $alt = $Context.EndpointResults | Where-Object { $_.Profile -eq 'System' -and $_.Endpoint -eq $ep.Endpoint } | Select-Object -First 1
+                $alt = $sysMap[$ep.Endpoint]
                 $line += " {0,-10}" -f $(if ($alt) { "$($alt.Status)/$($alt.HttpStatus)" } else { '-' })
             }
             $lc = switch ($ep.Status) { 'Pass' { 'Green' } 'Warning' { 'Yellow' } default { 'Red' } }

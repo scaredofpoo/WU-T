@@ -69,7 +69,7 @@ function New-WUTContext {
 
     $ctx = [PSCustomObject]@{
         ToolName             = 'WU-T (Windows Update Troubleshooter)'
-        ToolVersion          = '1.1.0'
+        ToolVersion          = '1.1.1'
         RunId                = $runId
         StartedAtUtc         = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         CompletedAtUtc       = ''
@@ -120,6 +120,7 @@ function New-WUTContext {
         Warnings             = New-Object System.Collections.Generic.List[string]
         RawArtifacts         = @{}
         RedactionMap         = @{}
+        RedactionKeysSorted  = @()
         RedactionCounter     = 0
         OverallStatus        = 'Healthy'
         ExitCode             = 0
@@ -151,10 +152,16 @@ function New-WUTContext {
         } catch {
             # Non-fatal
         }
+        $ctx.RedactionKeysSorted = @($ctx.RedactionMap.Keys | Sort-Object Length -Descending)
     }
 
     return $ctx
 }
+
+$script:WUTRedactRfc1918 = New-Object System.Text.RegularExpressions.Regex('\b(?:192\.168|172\.(?:1[6-9]|2\d|3[0-1]))\.\d{1,3}\.\d{1,3}\b', ([System.Text.RegularExpressions.RegexOptions]::Compiled))
+$script:WUTRedact10Net = New-Object System.Text.RegularExpressions.Regex('\b10\.(?!0\.0\.\d{1,2}\b)\d{1,3}\.\d{1,3}\.\d{1,3}\b', ([System.Text.RegularExpressions.RegexOptions]::Compiled))
+$script:WUTRedactInternalHost = New-Object System.Text.RegularExpressions.Regex('\b([a-z0-9][a-z0-9\-]*\.(?:local|internal|corp|lan|ad\.local|corp\.local))\b', ([System.Text.RegularExpressions.RegexOptions]::Compiled -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
+$script:WUTRedactDomainUser = New-Object System.Text.RegularExpressions.Regex('(?<![:\\A-Za-z0-9_\-\.])(?<!NT\s)(?!(?:NT AUTHORITY|NT SERVICE|BUILTIN|LocalMachine|CurrentUser|Windows|System32|Microsoft|ProgramData|Software|Policies|CBS|WinSxS|WindowsUpdate|Downloader|Network|DataStore|Auto Update)\\)([A-Z0-9_\-\.]+)\\([A-Z0-9_\-\.]+)(?![\\])', ([System.Text.RegularExpressions.RegexOptions]::Compiled -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))
 
 function Invoke-WUTRedactText {
     param(
@@ -170,8 +177,12 @@ function Invoke-WUTRedactText {
         return $result
     }
 
-    # Apply explicit map (longest keys first so FQDN replaces before short hostname)
-    $keys = @($Context.RedactionMap.Keys | Sort-Object Length -Descending)
+    # Apply explicit map (pre-sorted longest keys first so FQDN replaces before short hostname)
+    $keys = if ($Context.RedactionKeysSorted -and $Context.RedactionKeysSorted.Count -gt 0) {
+        $Context.RedactionKeysSorted
+    } else {
+        @($Context.RedactionMap.Keys | Sort-Object Length -Descending)
+    }
     foreach ($k in $keys) {
         if (-not [string]::IsNullOrEmpty($k)) {
             $replacement = [string]$Context.RedactionMap[$k]
@@ -180,15 +191,15 @@ function Invoke-WUTRedactText {
     }
 
     # Mask RFC1918 IPv4 addresses generically (excluding already-substituted placeholders)
-    $result = [regex]::Replace($result, '\b(?:192\.168|172\.(?:1[6-9]|2\d|3[0-1]))\.\d{1,3}\.\d{1,3}\b', '<private-ip>')
+    $result = $script:WUTRedactRfc1918.Replace($result, '<private-ip>')
     # Mask 10.x.y.z only when not our placeholder 10.0.0.<small>
-    $result = [regex]::Replace($result, '\b10\.(?!0\.0\.\d{1,2}\b)\d{1,3}\.\d{1,3}\.\d{1,3}\b', '<private-ip>')
+    $result = $script:WUTRedact10Net.Replace($result, '<private-ip>')
 
     # Mask corporate internal hostnames (e.g., .corp, .local, .internal, .lan)
-    $result = [regex]::Replace($result, '(?i)\b([a-z0-9][a-z0-9\-]*\.(?:local|internal|corp|lan|ad\.local|corp\.local))\b', '<internal-host>')
+    $result = $script:WUTRedactInternalHost.Replace($result, '<internal-host>')
 
-    # Mask DOMAIN\user patterns (preserving NT AUTHORITY\SYSTEM, NT SERVICE\*, BUILTIN\*)
-    $result = [regex]::Replace($result, '(?i)\b(?!(?:NT AUTHORITY|NT SERVICE|BUILTIN)\\)([A-Z0-9_\-\.]+)\\([A-Z0-9_\-\.]+)\b', '<DOMAIN>\<user>')
+    # Mask DOMAIN\user patterns (preserving Windows paths, registry hives, and built-in accounts)
+    $result = $script:WUTRedactDomainUser.Replace($result, '<DOMAIN>\<user>')
 
     return $result
 }
