@@ -99,7 +99,7 @@ Set-AuthenticodeSignature -FilePath .\dist\Invoke-WUTroubleshooter.ps1 -Certific
 src/
   Core/          Models, 90+ HRESULT ErrorCatalog, Context/Baseline/Redaction, Providers (mockable)
   Diagnostics/   01-SystemAndOS .. 07-LogsAndHistory
-  Analysis/      Correlator (21 cross-layer rules + Network Escalation builder)
+  Analysis/      Correlator (21 cross-layer rules + Network Escalation), Comparator (working vs. broken server diff)
   Remediation/   Remediator (14 tiered actions, WhatIf, backups, audit log, verify)
   Reporting/     ConsoleReporter, HtmlReporter (offline), JsonAndBundleReporter, InteractiveMenu
   Entrypoint.ps1 Top-level CLI entrypoint

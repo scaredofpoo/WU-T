@@ -187,23 +187,26 @@ Launching with `-Interactive` runs an initial fast diagnosis and opens a 100% Se
 | Option | Behavior |
 | --- | --- |
 | **1** | Re-runs fast read-only diagnosis and prints the full console report. |
-| **2** | Re-runs full `-Deep` diagnosis (`DISM /ScanHealth`, live WUA search, ETL merge). |
+| **2** | Re-runs full `-Deep` diagnosis (`DISM /ScanHealth`, live + offline WUA search, ETL merge). |
 | **3** | Prompts for an alternate proxy URL (optional) and whether to also test `DIRECT` (`[Y/N]`), then prints the A/B comparison matrix. |
 | **4** | Checks elevation and executes the temporary `NT AUTHORITY\SYSTEM` scheduled-task probe. |
-| **5** | Displays ranked root causes plus the full decoded HRESULT error table. |
-| **6** | Offers a `-WhatIf` preview first, then prompts per remediation action: **`[Y]es / [N]o / [W]hatIf / [S]kip all`**, color-coded by risk tier (`Low` = Cyan, `Medium` = Yellow, `High` = Red). |
-| **7** | Prints the Markdown `Network-Escalation-Brief.md` directly in the console (or confirms no external escalation is needed). |
-| **8** | Generates reports if not yet written, then creates the `.zip` support bundle. |
-| **9** | Exits cleanly and returns the final exit code. |
+| **5** | Runs a fast offline cached WUA metadata search (`$searcher.Online = $false`) against the local `DataStore.edb` in an isolated worker process. |
+| **6** | Prompts for a working server's `report.json` path and prints a side-by-side differential comparison (OS/TLS, Policy/WSUS, Proxy, Endpoints, Services, Storage, Check regressions). |
+| **7** | Displays ranked root causes plus the full decoded HRESULT error table. |
+| **8** | Offers a `-WhatIf` preview first, then prompts per remediation action: **`[Y]es / [N]o / [W]hatIf / [S]kip all`**, color-coded by risk tier (`Low` = Cyan, `Medium` = Yellow, `High` = Red). |
+| **9** | Prints the Markdown `Network-Escalation-Brief.md` directly in the console (or confirms no external escalation is needed). |
+| **10** | Generates reports if not yet written, then creates the `.zip` support bundle. |
+| **11** | Exits cleanly and returns the final exit code. |
 
 ---
 
 ## 6. Remediation Engine & Action Catalog
 
 ### Safety Model
-- **Disabled by default** — requires `-Remediate` or Interactive Option 6.
+- **Disabled by default** — requires `-Remediate` or Interactive Option 8.
 - **Requires elevation** — refuses mutations if not Administrator (dry-run `-WhatIf` is allowed non-elevated).
-- **Pre-change backups** — saved to `WU-T_Backups\<Hostname>_<RunId>\` (WinHTTP dump, registry JSON exports, service snapshots, SDDL backups, and timestamped `.bak.<stamp>` folder renames).
+- **Pre-change backups & executable rollback** — saved to `WU-T_Backups\<Hostname>_<RunId>\` (executable `winhttp-before.netsh` for `netsh -f` rollback, registry JSON exports, service snapshots, SDDL backups, and timestamped `.bak.<stamp>` folder renames).
+- **Active servicing & reparse-point guards** — `REM-WUCACHE-RESET` refuses to run if `TiWorker`, `TrustedInstaller`, `MoUsoCoreWorker`, or `wuauclt` are active (with a TOCTOU recheck right before rename) or if `SoftwareDistribution\DataStore` is a reparse point/junction; WinHTTP actions validate hostnames and reject unsafe quotes/newlines before calling `netsh.exe`.
 - **Audit trail** — writes both `remediation-audit.json` (always a JSON array) and `remediation-audit.log`.
 - **Post-fix verification** — each action runs a targeted verification check immediately after execution.
 - **Never auto-reboots** — sets `RebootRecommended = true` and prints a maintenance-window reminder.
@@ -233,11 +236,11 @@ Launching with `-Interactive` runs an initial fast diagnosis and opens a 100% Se
 | `REM-SVC-REPAIR` | `Low` | Services | No | Repairs Disabled startup types and starts `cryptsvc`, `bits`, `wuauserv`, `trustedinstaller`, `msiserver`. |
 | `REM-BITS-CLEAR` | `Low` | BITS | No | Backs up and removes BITS transfer jobs stuck in `Error` / `TransientError`. |
 | `REM-TIME-RESYNC` | `Low` | System/Time | No | Starts `w32time` (Automatic) and runs `w32tm /resync /force`. |
-| `REM-WINHTTP-BYPASS-WSUS` | `Low` | Proxy/WSUS | No | Appends the configured WSUS hostname to the existing WinHTTP bypass list. |
-| `REM-WINHTTP-IMPORT` | `Medium` | Proxy | No | Runs `netsh winhttp import proxy source=ie` to align WinHTTP with WinINET. |
-| `REM-WINHTTP-SET` | `Medium` | Proxy | No | Sets WinHTTP proxy (from `-TestProxy`, `-ConfigPath`, or WinINET) plus `<local>`, baseline bypass entries, and WSUS host. |
-| `REM-WINHTTP-RESET` | `Medium` | Proxy | No | Resets WinHTTP to `DIRECT` (`netsh winhttp reset proxy`). |
-| `REM-WUCACHE-RESET` | `Medium` | Cache | No | Stops `usosvc` (2016+), `wuauserv`, `bits`, `cryptsvc`, `msiserver`; renames `SoftwareDistribution`, `catroot2`, and present `qmgr.db`/`qmgr*.dat` with `.bak.<stamp>`; restarts services in dependency order. |
+| `REM-WINHTTP-BYPASS-WSUS` | `Low` | Proxy/WSUS | No | Validates WSUS hostname, saves `winhttp-before.netsh`, and appends the WSUS host to the existing WinHTTP bypass list. |
+| `REM-WINHTTP-IMPORT` | `Medium` | Proxy | No | Saves `winhttp-before.netsh` and runs `netsh winhttp import proxy source=ie` to align WinHTTP with WinINET. |
+| `REM-WINHTTP-SET` | `Medium` | Proxy | No | Saves `winhttp-before.netsh`, validates inputs, and sets WinHTTP proxy (from `-TestProxy`, `-ConfigPath`, or WinINET) plus `<local>`, baseline bypass entries, and WSUS host. |
+| `REM-WINHTTP-RESET` | `Medium` | Proxy | No | Saves `winhttp-before.netsh` and resets WinHTTP to `DIRECT` (`netsh winhttp reset proxy`). |
+| `REM-WUCACHE-RESET` | `Medium` | Cache | No | Guards against active servicing (`TiWorker`/`TrustedInstaller`/`MoUsoCoreWorker`/`wuauclt`) and DataStore reparse points, stops WU/BITS/Crypto services, renames `SoftwareDistribution`, `catroot2`, and present `qmgr.db`/`qmgr*.dat` with `.bak.<stamp>`, restarts services, and polls for `DataStore.edb` recreation. |
 | `REM-WSUS-RESETID` | `Medium` | WSUS | No | Clears `SusClientId` and `SusClientIdValidation`, restarts `wuauserv`, runs `wuauclt /resetauthorization /detectnow` and `UsoClient StartScan` (2016+). |
 | `REM-TLS12-ENABLE` | `High` | TLS/SSL | **Yes** | Enables TLS 1.2 across Schannel Client, WinHTTP (x64 & WOW6432 `DefaultSecureProtocols=0xA80`), and .NET Framework `SchUseStrongCrypto=1`. |
 | `REM-DISM-RESTORE` | `High` | Servicing/CBS | **Yes** | Runs `DISM /Online /Cleanup-Image /RestoreHealth` (20m timeout) and verifies with `/CheckHealth`. |
@@ -253,8 +256,8 @@ Unless `-ConsoleOnly` is passed, each run writes to `.\WU-T_Reports\<Hostname>_<
 
 | File | Always Created? | Contents |
 | --- | --- | --- |
-| `report.html` | Yes | Self-contained offline HTML5 dashboard (light/dark toggle, KPI cards, 6 tabs, search & status filters, offline `file://` clipboard Copy buttons). |
-| `report.json` | Yes | Complete structured report payload (`RootCauses`, `Checks`, `EndpointResults`, `LogsState`, `RemediationOutcomes`, `NetworkEscalation`, `ExitCode`). |
+| `report.html` | Yes | Self-contained offline HTML5 dashboard (light/dark toggle, KPI cards, 7 tabs including **Server Comparison**, search & status filters, offline `file://` clipboard Copy buttons). |
+| `report.json` | Yes | Complete structured report payload (`RootCauses`, `Checks`, `EndpointResults`, `LogsState`, `RemediationOutcomes`, `NetworkEscalation`, `ComparisonReport`, `ExitCode`). |
 | `Network-Escalation-Brief.md` | When external action is needed | Ready-to-send ticket with failing endpoints, TLS/MITM issuer details, A/B proxy & `SYSTEM` probe comparisons, and required Microsoft/WSUS allow-list URLs. |
 | `WU-T_Bundle_<Host>_<RunId>.zip` | Only with `-ExportBundle` | Compressed archive containing all reports above plus `raw/` sanitized snapshots (`policy-snapshot.json`, `proxy-snapshot.txt`, `services-and-bits.json`, `cbs-errors.txt`, `reporting-failures.txt`, legacy log errors). |
 
