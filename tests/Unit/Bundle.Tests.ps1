@@ -61,11 +61,12 @@ foreach ($f in $allFiles) {
 # 5. Execute the ACTUAL bundled single-file script end-to-end with -ConsoleOnly -SkipExit
 $bundleTmpOut = Join-Path ([System.IO.Path]::GetTempPath()) ('wut-bundle-run-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
 try {
-    $resCtx = & $bundlePath -ConsoleOnly -Quiet -SkipExit -OutputPath $bundleTmpOut
-    Assert-True ($null -ne $resCtx) 'Bundled script executed end-to-end with -Quiet and returned context'
-    Assert-Equal $resCtx.ToolVersion '1.2.0' 'Bundled script reports version 1.2.0'
+    $resCtx = & $bundlePath -NoMenu -ConsoleOnly -Quiet -SkipExit -OutputPath $bundleTmpOut
+    Assert-True ($null -ne $resCtx) 'Bundled script executed end-to-end with -NoMenu -Quiet and returned context'
+    Assert-Equal $resCtx.ToolVersion '1.2.1' 'Bundled script reports version 1.2.1'
+    Assert-True (-not $resCtx.Options.Interactive) 'Bundled script honors -NoMenu switch'
     Assert-True ($resCtx.Checks.Count -ge 10) "Bundled script produced diagnostic checks ($($resCtx.Checks.Count))"
-    $seqCtx = & $bundlePath -ConsoleOnly -Quiet -NoParallel -SkipExit -OutputPath $bundleTmpOut
+    $seqCtx = & $bundlePath -NoMenu -ConsoleOnly -Quiet -NoParallel -SkipExit -OutputPath $bundleTmpOut
     Assert-True ($seqCtx.Options.NoParallel) 'Bundled script honors -NoParallel switch'
 } finally {
     Remove-Item -LiteralPath $bundleTmpOut -Recurse -Force -ErrorAction SilentlyContinue

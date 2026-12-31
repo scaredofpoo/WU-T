@@ -1,8 +1,9 @@
-# WU-T User Guide (v1.2.0)
+# WU-T User Guide (v1.2.1)
 
 **WU-T** (`dist/Invoke-WUTroubleshooter.ps1`) is a zero-dependency PowerShell tool for diagnosing and remediating Windows Update issues on **Windows Server 2012 R2 through 2025** — including corporate proxies, SSL inspection appliances, and internal WSUS environments.
 
-- **Read-only by default** — never modifies the server unless you explicitly pass `-Remediate` or choose Option 8 inside `-Interactive`.
+- **Read-only by default** — never modifies the server unless you explicitly pass `-Remediate` or choose Option 8 inside the interactive menu.
+- **Interactive menu by default** — running with no arguments runs a fast read-only scan, saves reports, and opens the 1–11 console menu; pass `-NoMenu` (or `-Quiet` / any one-shot CLI flag) for headless automation.
 - **Never auto-reboots** — flags `RebootRecommended` when a fix needs a restart.
 - **Zero external dependencies** — no modules to install, no `Add-Type` compilation, no CDN calls in generated HTML reports.
 - **Server Core & RMM friendly** — pure ASCII console output and deterministic exit codes (`0`–`4`).
@@ -26,8 +27,11 @@
 Copy the single portable script `dist/Invoke-WUTroubleshooter.ps1` to the target server, open an **elevated PowerShell** prompt, and run:
 
 ```powershell
-# Default: fast production-safe read-only diagnosis (15–30s)
+# Default: fast read-only diagnosis + guided interactive menu (15–30s)
 .\Invoke-WUTroubleshooter.ps1
+
+# One-shot headless run (prints summary, saves reports, and exits)
+.\Invoke-WUTroubleshooter.ps1 -NoMenu
 ```
 
 If PowerShell blocks unsigned scripts on your server:
@@ -38,7 +42,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Invoke-WUTroubleshoote
 
 *(For permanent enterprise deployment, sign the script with your internal code-signing certificate — see [Section 10](#10-authenticode-signing--troubleshooting).)*
 
-After running, WU-T prints the triage summary and saves timestamped reports to `.\WU-T_Reports\<Hostname>_<RunId>\`.
+After running, WU-T saves timestamped reports to `.\WU-T_Reports\<Hostname>_<RunId>\` and opens the interactive console menu.
 
 ---
 
@@ -61,7 +65,8 @@ All parameters belong to `dist/Invoke-WUTroubleshooter.ps1` (and `src/Entrypoint
 | `-AutoApproveLowRisk` | Switch | Off | During non-interactive `-Remediate`, automatically applies only **`Low`** risk actions; `Medium` and `High` actions are logged as `Skipped`. |
 | `-Force` | Switch | Off | Confirms explicitly named `-RemediationIds` actions during non-interactive `-Remediate` runs. |
 | `-WhatIf` | Switch | Off | Standard PowerShell dry-run (`SupportsShouldProcess`). Shows exact remediation commands and planned backup folder with **zero system mutations**. |
-| `-Interactive` | Switch | Off | Launches the guided 1–11 Windows Server Core compatible console menu (see [Section 5](#5-interactive-console-menu--interactive)). |
+| `-Interactive` | Switch | Auto | Forces the guided 1–11 Windows Server Core compatible console menu (opens automatically by default when run with no arguments; see [Section 5](#5-interactive-console-menu--interactive)). |
+| `-NoMenu` | Switch | Off | Disables the default interactive menu and runs a single non-interactive diagnostic pass (alias: `-NonInteractive`). |
 | `-ConfigPath <path>` | String | `""` | Path to a corporate baseline JSON file (see [Section 8](#8-baseline-configuration-schema)) to detect drift in proxy, bypass list, update mode, WSUS URL, corporate CA, and patch age. |
 | `-OutputPath <dir>` | String | `.\WU-T_Reports` | Root directory where timestamped report folders are created. |
 | `-ConsoleOnly` | Switch | Off | Prints the console report without writing any files to disk. |

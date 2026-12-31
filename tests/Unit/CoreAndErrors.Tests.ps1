@@ -81,9 +81,9 @@ try {
     $hdrStream.Dispose()
 }
 
-# Verify ToolVersion bumped to 1.2.0
+# Verify ToolVersion bumped to 1.2.1
 $ctxVer = New-WUTContext -Options @{ ConsoleOnly = $true } -Providers (New-WUTMockScenarioProviders -Scenario 'HealthyMU2022')
-Assert-Equal $ctxVer.ToolVersion '1.2.0' 'ToolVersion is 1.2.0'
+Assert-Equal $ctxVer.ToolVersion '1.2.1' 'ToolVersion is 1.2.1'
 
 # Verify -Redact preserves Windows/registry paths & NT AUTHORITY\SYSTEM while masking DOMAIN\user
 $ctxRed = New-WUTContext -Options @{ ConsoleOnly = $true; Redact = $true } -Providers (New-WUTMockScenarioProviders -Scenario 'HealthyMU2022')

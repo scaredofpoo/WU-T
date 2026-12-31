@@ -25,11 +25,11 @@ For full parameter docs, remediation action catalog, baseline schema, and workfl
 Copy the single portable script `dist/Invoke-WUTroubleshooter.ps1` to your target server and run from an elevated PowerShell prompt:
 
 ```powershell
-# Fast production-safe read-only diagnosis (saves HTML + JSON + Escalation Brief)
+# Default: runs fast read-only diagnosis, saves reports, and opens the interactive menu
 .\Invoke-WUTroubleshooter.ps1
 
-# Guided interactive menu (100% Windows Server Core compatible)
-.\Invoke-WUTroubleshooter.ps1 -Interactive
+# One-shot non-interactive CLI run (saves HTML + JSON + Escalation Brief and exits)
+.\Invoke-WUTroubleshooter.ps1 -NoMenu
 
 # Direct comparison against a working server's report.json
 .\Invoke-WUTroubleshooter.ps1 -CompareWith .\SRV-GOOD_20261228_report.json

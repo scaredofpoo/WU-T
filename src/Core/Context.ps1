@@ -69,7 +69,7 @@ function New-WUTContext {
 
     $ctx = [PSCustomObject]@{
         ToolName             = 'WU-T (Windows Update Troubleshooter)'
-        ToolVersion          = '1.2.0'
+        ToolVersion          = '1.2.1'
         RunId                = $runId
         StartedAtUtc         = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         CompletedAtUtc       = ''

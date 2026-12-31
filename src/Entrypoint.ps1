@@ -32,7 +32,9 @@
 .PARAMETER Force
     Confirms explicitly named -RemediationIds actions during non-interactive -Remediate runs.
 .PARAMETER Interactive
-    Launches the Windows Server Core compatible guided interactive console menu.
+    Forces the Windows Server Core compatible guided interactive console menu (default when run with no arguments).
+.PARAMETER NoMenu
+    Disables the default interactive console menu and runs a single non-interactive diagnostic pass (alias: -NonInteractive).
 .PARAMETER ConfigPath
     Path to an optional company baseline JSON file to detect proxy/WSUS/policy drift.
 .PARAMETER OutputPath
@@ -67,6 +69,7 @@ param(
     [switch]$AutoApproveLowRisk,
     [switch]$Force,
     [switch]$Interactive,
+    [Alias('NonInteractive')][switch]$NoMenu,
     [string]$ConfigPath = '',
     [string]$OutputPath = '',
     [switch]$ConsoleOnly,
@@ -115,6 +118,18 @@ foreach ($rel in $wutModules) {
 
 # Main Execution Guard
 try {
+    # Open interactive menu by default unless suppressed or invoked as a one-shot CLI/automation command
+    $inputRedirected = $false
+    try { $inputRedirected = [Console]::IsInputRedirected } catch { $inputRedirected = $false }
+    $hasOneShotFlag = ($Deep -or $OfflineSearch -or -not [string]::IsNullOrEmpty($CompareWith) -or
+        -not [string]::IsNullOrEmpty($TestProxy) -or $TestDirect -or $TestAsSystem -or
+        $Remediate -or $ExportBundle -or $ConsoleOnly -or
+        ($Checks.Count -gt 0 -and -not ($Checks.Count -eq 1 -and ([string]$Checks[0]).ToLowerInvariant() -eq 'all')))
+    $launchMenu = [bool]$Interactive
+    if (-not $launchMenu -and -not $NoMenu -and -not $Quiet -and -not $SkipExit -and -not $hasOneShotFlag -and -not $inputRedirected) {
+        $launchMenu = $true
+    }
+
     $wutOpts = @{
         Deep               = [bool]$Deep
         OfflineSearch      = [bool]$OfflineSearch
@@ -129,7 +144,7 @@ try {
         AutoApproveLowRisk = [bool]$AutoApproveLowRisk
         Force              = [bool]$Force
         RemediationIds     = $RemediationIds
-        Interactive        = [bool]$Interactive
+        Interactive        = $launchMenu
         ConsoleOnly        = [bool]$ConsoleOnly
         Quiet              = [bool]$Quiet
         NoParallel         = [bool]$NoParallel
@@ -140,9 +155,14 @@ try {
         TimeoutSeconds     = $TimeoutSeconds
     }
 
+    if ($launchMenu -and -not $Quiet) {
+        Write-Host 'WU-T: Running initial fast read-only diagnosis before opening interactive menu...' -ForegroundColor Cyan
+    }
+
     $wutContext = Invoke-WUTDiagnosticPipeline -Options $wutOpts
 
-    if ($Interactive) {
+    if ($launchMenu) {
+        $null = Write-WUTAllReports -Context $wutContext
         $wutContext = Start-WUTInteractiveMenu -Context $wutContext
     } else {
         if ($Remediate) {

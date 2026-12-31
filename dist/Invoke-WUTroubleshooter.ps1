@@ -32,7 +32,9 @@
 .PARAMETER Force
     Confirms explicitly named -RemediationIds actions during non-interactive -Remediate runs.
 .PARAMETER Interactive
-    Launches the Windows Server Core compatible guided interactive console menu.
+    Forces the Windows Server Core compatible guided interactive console menu (default when run with no arguments).
+.PARAMETER NoMenu
+    Disables the default interactive console menu and runs a single non-interactive diagnostic pass (alias: -NonInteractive).
 .PARAMETER ConfigPath
     Path to an optional company baseline JSON file to detect proxy/WSUS/policy drift.
 .PARAMETER OutputPath
@@ -67,6 +69,7 @@ param(
     [switch]$AutoApproveLowRisk,
     [switch]$Force,
     [switch]$Interactive,
+    [Alias('NonInteractive')][switch]$NoMenu,
     [string]$ConfigPath = '',
     [string]$OutputPath = '',
     [switch]$ConsoleOnly,
@@ -83,7 +86,7 @@ param(
 # Source SHA-256 Manifest:
 #   Core/Models.ps1 : 5fd880e13413ebd0ca4e3caca8f7f21ca751b18330b9276c62ccdb8227738a13
 #   Core/ErrorCatalog.ps1 : 642772a2a585faa1740720b86df2c2258fa904739167710ad29eac080f0bbcdd
-#   Core/Context.ps1 : 1c4ce9a32ab3cbfbe7a71da6f313e5e99d5645bbc691e1732c476826fe1e13e5
+#   Core/Context.ps1 : 3abc764542d3c64733b134dd234acb69e6adfbb9bcdeb68fd040c81de0e6afca
 #   Core/Providers.ps1 : 29ad6439eba3dc10599b2d6cf84516d761007085516bf57e6c229fd5223e5bfd
 #   Core/Pipeline.ps1 : fef502e3fddec714d7708f4ac4e4084c13d1b8e194187f92e3f3f6d1f02336fb
 #   Diagnostics/01-SystemAndOS.ps1 : d2087dc7b798c89e6ad5f418fe5ebfe12bfb4bb0d2517402a17425fcb102cc28
@@ -610,7 +613,7 @@ function New-WUTContext {
 
     $ctx = [PSCustomObject]@{
         ToolName             = 'WU-T (Windows Update Troubleshooter)'
-        ToolVersion          = '1.2.0'
+        ToolVersion          = '1.2.1'
         RunId                = $runId
         StartedAtUtc         = $nowUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
         CompletedAtUtc       = ''
@@ -6552,6 +6555,18 @@ function Start-WUTInteractiveMenu {
 
 # Main Execution Guard
 try {
+    # Open interactive menu by default unless suppressed or invoked as a one-shot CLI/automation command
+    $inputRedirected = $false
+    try { $inputRedirected = [Console]::IsInputRedirected } catch { $inputRedirected = $false }
+    $hasOneShotFlag = ($Deep -or $OfflineSearch -or -not [string]::IsNullOrEmpty($CompareWith) -or
+        -not [string]::IsNullOrEmpty($TestProxy) -or $TestDirect -or $TestAsSystem -or
+        $Remediate -or $ExportBundle -or $ConsoleOnly -or
+        ($Checks.Count -gt 0 -and -not ($Checks.Count -eq 1 -and ([string]$Checks[0]).ToLowerInvariant() -eq 'all')))
+    $launchMenu = [bool]$Interactive
+    if (-not $launchMenu -and -not $NoMenu -and -not $Quiet -and -not $SkipExit -and -not $hasOneShotFlag -and -not $inputRedirected) {
+        $launchMenu = $true
+    }
+
     $wutOpts = @{
         Deep               = [bool]$Deep
         OfflineSearch      = [bool]$OfflineSearch
@@ -6566,7 +6581,7 @@ try {
         AutoApproveLowRisk = [bool]$AutoApproveLowRisk
         Force              = [bool]$Force
         RemediationIds     = $RemediationIds
-        Interactive        = [bool]$Interactive
+        Interactive        = $launchMenu
         ConsoleOnly        = [bool]$ConsoleOnly
         Quiet              = [bool]$Quiet
         NoParallel         = [bool]$NoParallel
@@ -6577,9 +6592,14 @@ try {
         TimeoutSeconds     = $TimeoutSeconds
     }
 
+    if ($launchMenu -and -not $Quiet) {
+        Write-Host 'WU-T: Running initial fast read-only diagnosis before opening interactive menu...' -ForegroundColor Cyan
+    }
+
     $wutContext = Invoke-WUTDiagnosticPipeline -Options $wutOpts
 
-    if ($Interactive) {
+    if ($launchMenu) {
+        $null = Write-WUTAllReports -Context $wutContext
         $wutContext = Start-WUTInteractiveMenu -Context $wutContext
     } else {
         if ($Remediate) {
